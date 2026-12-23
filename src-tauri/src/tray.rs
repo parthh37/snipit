@@ -345,7 +345,7 @@ pub fn refresh_recent(app: &AppHandle) {
                 )?)?;
             }
             for snip in &recent {
-                let label = recent_label(&snip.name, snip.modified, Local::now());
+                let label = recent_label(&snip.name, snip.modified, snip.editable, Local::now());
                 let id = format!("{MENU_RECENT_PREFIX}{}", snip.path.display());
                 tray.recent
                     .append(&MenuItem::with_id(&app, id, label, true, None::<&str>)?)?;
@@ -412,8 +412,8 @@ pub fn notify_saved(app: &AppHandle, path: &std::path::Path) {
     }
 }
 
-/// `Today 15:04`, `Yesterday 09:30` or `3 Nov 18:12`, plus "(edited)" for edited copies.
-fn recent_label(stem: &str, modified_ms: u64, now: DateTime<Local>) -> String {
+/// `Today 15:04`, `Yesterday 09:30` or `3 Nov 18:12`, plus "(edited)" for edited ones.
+fn recent_label(stem: &str, modified_ms: u64, edited: bool, now: DateTime<Local>) -> String {
     let when = Local
         .timestamp_millis_opt(modified_ms as i64)
         .single()
@@ -427,7 +427,7 @@ fn recent_label(stem: &str, modified_ms: u64, now: DateTime<Local>) -> String {
             format!("{day} {}", time.format("%H:%M"))
         })
         .unwrap_or_else(|| stem.replace('&', "&&"));
-    if gallery::is_edited(stem) {
+    if edited {
         format!("{when} (edited)")
     } else {
         when
@@ -544,13 +544,16 @@ mod tests {
                 .unwrap()
                 .timestamp_millis() as u64
         };
-        assert_eq!(recent_label("Snipit_a", ms(10, 15, 4), now), "Today 15:04");
         assert_eq!(
-            recent_label("Snipit_a", ms(9, 9, 30), now),
+            recent_label("Snipit_a", ms(10, 15, 4), false, now),
+            "Today 15:04"
+        );
+        assert_eq!(
+            recent_label("Snipit_a", ms(9, 9, 30), false, now),
             "Yesterday 09:30"
         );
         assert_eq!(
-            recent_label("Snipit_a_edited", ms(3, 18, 12), now),
+            recent_label("Snipit_a", ms(3, 18, 12), true, now),
             "3 Nov 18:12 (edited)"
         );
     }

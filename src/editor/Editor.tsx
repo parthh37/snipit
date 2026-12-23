@@ -99,6 +99,8 @@ interface Props {
   notify: (message: string) => void;
   /** Opens another library snip (from the Recent tray). */
   onOpenSnip?: (path: string) => void;
+  /** Bumped whenever a snip is added, changed or deleted. */
+  refreshKey: number;
 }
 
 /** Tools that work on the image's pixels, so objects don't catch their clicks. */
@@ -129,6 +131,15 @@ const PANEL_KEY = "snipit.editor.panel";
 function panelInitiallyOpen() {
   try {
     return localStorage.getItem(PANEL_KEY) !== "closed";
+  } catch {
+    return true;
+  }
+}
+
+const RECENT_KEY = "snipit.editor.recent";
+function recentInitiallyShown() {
+  try {
+    return localStorage.getItem(RECENT_KEY) !== "hidden";
   } catch {
     return true;
   }
@@ -293,6 +304,7 @@ export default function Editor({
   onSaved,
   notify,
   onOpenSnip,
+  refreshKey,
 }: Props) {
   const [original, setOriginal] = useState<HTMLImageElement>();
   const originalRef = useRef<Uint8Array>(new Uint8Array());
@@ -313,7 +325,7 @@ export default function Editor({
   const [panelMode, setPanelMode] = useState<"properties" | "effects">(
     "properties",
   );
-  const [showRecent, setShowRecent] = useState(false);
+  const [showRecent, setShowRecent] = useState(recentInitiallyShown);
   const [copied, setCopied] = useState(false);
   const copiedTimer = useRef<number>(undefined);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -624,6 +636,15 @@ export default function Editor({
   const settleCrop = () => (cropping ? leaveCrop() : history.present);
 
   const onBar = new Set(bar);
+  const toggleRecent = () => {
+    setShowRecent(!showRecent);
+    try {
+      localStorage.setItem(RECENT_KEY, showRecent ? "hidden" : "shown");
+    } catch {
+      // Private storage: the choice just isn't remembered.
+    }
+  };
+
   const setTool = (next: Tool) => {
     // A tool picked from More stays on the bar until another replaces it.
     if (!onBar.has(next)) setRecentTool(next);
@@ -2059,7 +2080,11 @@ export default function Editor({
           </div>
 
           {showRecent && (
-            <RecentTray current={path} onOpen={(p) => onOpenSnip?.(p)} />
+            <RecentTray
+              current={path}
+              refreshKey={refreshKey}
+              onOpen={(p) => onOpenSnip?.(p)}
+            />
           )}
         </div>
 
@@ -2096,7 +2121,7 @@ export default function Editor({
         <button
           type="button"
           aria-pressed={showRecent}
-          onClick={() => setShowRecent((v) => !v)}
+          onClick={toggleRecent}
           className={`flex h-7 items-center gap-1.5 rounded border px-2.5 text-[13px] ${
             showRecent
               ? "border-zinc-400 bg-zinc-200 dark:border-zinc-500 dark:bg-zinc-700"
@@ -2434,22 +2459,29 @@ function OverlayView({
 /** Snagit's bottom tray: recent captures, click one to open it. */
 function RecentTray({
   current,
+  refreshKey,
   onOpen,
 }: {
   current: string | null;
+  refreshKey: number;
   onOpen: (path: string) => void;
 }) {
   const [snips, setSnips] = useState<Snip[] | null>(null);
   useEffect(() => {
+    // A slow earlier answer must not replace a newer one.
+    let stale = false;
     api
       .listSnips()
-      .then((list) =>
-        setSnips(
-          [...list].sort((a, b) => b.modified - a.modified).slice(0, 40),
-        ),
-      )
-      .catch(() => setSnips([]));
-  }, [current]);
+      .then((list) => {
+        if (!stale) setSnips(list.slice(0, 40));
+      })
+      .catch(() => {
+        if (!stale) setSnips([]);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [refreshKey]);
   return (
     <div className="flex h-[92px] shrink-0 items-center gap-2 overflow-x-auto border-t border-zinc-300 bg-zinc-100 px-2 dark:border-zinc-700 dark:bg-zinc-900">
       {snips === null ? (

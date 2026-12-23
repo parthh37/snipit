@@ -33,8 +33,8 @@ export const bufferOf = (bytes: Uint8Array): ArrayBuffer =>
     : (bytes.slice().buffer as ArrayBuffer);
 
 /**
- * Adds a preset's effects to a new capture without opening the editor: saves the result as an
- * edited copy (with a `.snip`, so the effects can still be changed) and copies it if asked.
+ * Adds a preset's effects to a new capture without opening the editor: saves the result
+ * over it (with a `.snip`, so the effects can still be changed) and copies it if asked.
  */
 export async function processCapture(
   path: string,
@@ -60,6 +60,5 @@ export async function processCapture(
     effects,
     thumbnail: await canvasPng(thumbnailOf(canvas)),
   });
-  // The bare capture was never shown, so the result replaces it rather than sitting beside it.
-  await api.saveSnip(png, path, project, true);
+  await api.saveSnip(png, path, project);
 }

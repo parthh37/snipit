@@ -88,7 +88,7 @@ export interface Snip {
   name: string;
   modified: number;
   size: number;
-  /** A `.snip` project sits beside it, so its annotations can still be edited. */
+  /** It has been edited: a `.snip` beside it holds the original and the annotations. */
   editable: boolean;
   tags: string[];
   /** The program it was captured from, e.g. "chrome". */
@@ -108,28 +108,17 @@ export const api = {
   readSnipProject: (path: string) =>
     invoke<ArrayBuffer>("read_snip_project", { path }),
   /**
-   * Saves the flattened PNG as an edit of `path` (or as a new snip when it is null), plus the
-   * `.snip` project beside it. Returns the PNG's path.
-   *
-   * With `replace`, a capture that has no project yet is overwritten instead of getting an
-   * `_edited` copy (a preset adding its effects); the project keeps its original pixels.
+   * Saves the flattened PNG over `path` (or as a new snip when it is null), plus the `.snip`
+   * project beside it, which keeps the original pixels. Returns the PNG's path.
    */
-  saveSnip: (
-    png: Uint8Array,
-    path: string | null,
-    project?: Uint8Array,
-    replace = false,
-  ) => {
+  saveSnip: (png: Uint8Array, path: string | null, project: Uint8Array) =>
     // One request carries both files: the PNG, then the project.
-    const body = project ? concat(png, project) : png;
-    return invoke<string>("save_snip", body, {
+    invoke<string>("save_snip", concat(png, project), {
       headers: {
         ...(path ? { "x-snip-path": encodeURIComponent(path) } : {}),
-        ...(project ? { "x-png-length": String(png.length) } : {}),
-        ...(replace ? { "x-snip-replace": "1" } : {}),
+        "x-png-length": String(png.length),
       },
-    });
-  },
+    }),
   deleteSnip: (path: string) => invoke<void>("delete_snip", { path }),
   revealSnip: (path: string) => invoke<void>("reveal_snip", { path }),
   openGalleryFolder: () => invoke<void>("open_gallery_folder"),

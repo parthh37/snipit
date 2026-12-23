@@ -167,6 +167,19 @@ export default function MainWindow() {
     };
   }, [notify, openSnip, refreshGallery]);
 
+  // Files can also come and go outside Snipit, so look again whenever the window comes back.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refreshGallery();
+    };
+    window.addEventListener("focus", refreshGallery);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", refreshGallery);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [refreshGallery]);
+
   // Ctrl+V outside the editor annotates the clipboard image.
   useEffect(() => {
     if (doc) return;
@@ -202,6 +215,7 @@ export default function MainWindow() {
           onSaved={refreshGallery}
           notify={notify}
           onOpenSnip={(path) => void openSnip(path)}
+          refreshKey={galleryKey}
         />
       ) : (
         <>

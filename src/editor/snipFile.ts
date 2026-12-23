@@ -11,7 +11,7 @@
  * assets/<id>.png images pasted onto the snip
  * ```
  *
- * The gallery keeps showing the flattened `<name>_edited.png`; the `.snip` sits beside it with
+ * The gallery keeps showing the flattened `<name>.png`; the `.snip` sits beside it with
  * the same name. A blur or pixelate in a `.snip` can be undone, because the original pixels
  * are inside: share the PNG, never the `.snip`, when something must stay hidden.
  *

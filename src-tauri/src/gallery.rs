@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs,
     io::Cursor,
     path::{Path, PathBuf},
@@ -209,15 +210,27 @@ pub fn project_path(png: &Path) -> PathBuf {
     png.with_extension("snip")
 }
 
-/// Writes through a temporary file, so a crash mid-save can't leave a half-written project
-/// where the last good one was.
+/// Writes through a temporary file, so a crash mid-save can't leave a half-written file where
+/// the last good one was.
 fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("snip.tmp");
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
     fs::write(&tmp, data).map_err(|e| format!("Couldn't save {}: {e}", path.display()))?;
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("Couldn't save {}: {e}", path.display())
     })
+}
+
+/// Saves an edit over the snip at `path`. The `.snip` project goes first: it holds the original
+/// pixels, so they are safe on disk before the PNG that had them is replaced.
+fn write_edit(path: &Path, png: &[u8], project: &[u8]) -> Result<(), String> {
+    if project.is_empty() {
+        return Err("An edit has to come with its project, which keeps the original".into());
+    }
+    write_atomic(&project_path(path), project)?;
+    write_atomic(path, png)
 }
 
 #[derive(Serialize)]
@@ -228,8 +241,8 @@ pub struct Snip {
     /// Milliseconds since the Unix epoch.
     pub modified: u64,
     size: u64,
-    /// A `.snip` project sits beside it, so its annotations can still be edited.
-    editable: bool,
+    /// It has been edited: a `.snip` project beside it holds the original and the annotations.
+    pub editable: bool,
     tags: Vec<String>,
     /// The program it was captured from.
     app: Option<String>,
@@ -271,44 +284,31 @@ pub fn list<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<Snip>, String> {
             })
         })
         .collect();
+    hide_superseded(&mut snips);
     snips.sort_by_key(|snip| std::cmp::Reverse(snip.modified));
     Ok(snips)
 }
 
 const EDITED_SUFFIX: &str = "_edited";
 
-/// Whether `stem` names an edited copy: `name_edited`, or `name_edited_2` and so on.
-pub fn is_edited(stem: &str) -> bool {
+/// The capture an edited copy was made from: `name` for `name_edited` or `name_edited_2`.
+/// Edits are saved in place now, but earlier versions put them in such a copy.
+fn edited_from(stem: &str) -> Option<&str> {
     let base = match stem.rsplit_once('_') {
         Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
         _ => stem,
     };
-    base.ends_with(EDITED_SUFFIX)
+    base.strip_suffix(EDITED_SUFFIX)
 }
 
-/// Where an edit of `path` is saved. Original captures are never overwritten: the first save
-/// goes to a new `<name>_edited.png` beside it, and later saves update that copy.
-fn edit_target(path: &Path) -> PathBuf {
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    match path.parent() {
-        Some(dir) if !is_edited(&stem) => unique_path(dir, &format!("{stem}{EDITED_SUFFIX}")),
-        _ => path.to_path_buf(),
-    }
-}
-
-/// Where a save of `source` goes. A preset adding its effects to a capture it just took asks to
-/// `replace` it, so the gallery doesn't show the bare capture as well. That is only allowed when
-/// the save brings a project (which keeps the original pixels) and `source` has none yet, so an
-/// original is still never lost; otherwise it is an ordinary [`edit_target`].
-fn save_target(source: &Path, replace: bool, has_project: bool) -> PathBuf {
-    if replace && has_project && !project_path(source).exists() {
-        source.to_path_buf()
-    } else {
-        edit_target(source)
-    }
+/// Drops captures that an earlier version saved an edited copy of, so each one is listed once,
+/// as its edit. The files themselves stay in the folder.
+fn hide_superseded(snips: &mut Vec<Snip>) {
+    let superseded: HashSet<String> = snips
+        .iter()
+        .filter_map(|snip| edited_from(&snip.name).map(str::to_owned))
+        .collect();
+    snips.retain(|snip| !superseded.contains(&snip.name));
 }
 
 // The commands below read, decode or write whole images, so they are `async` to keep that work
@@ -349,10 +349,9 @@ fn split_body<'a>(
     }
 }
 
-/// Writes the flattened PNG for the snip named in the `x-snip-path` header (see
-/// [`edit_target`]), or to a new gallery file when the header is absent, plus the `.snip`
-/// project beside it when the body carries one (see [`split_body`]). Returns the PNG's path,
-/// which the editor uses for its next save.
+/// Writes the flattened PNG over the snip named in the `x-snip-path` header, or to a new gallery
+/// file when the header is absent, plus the `.snip` project beside it (see [`split_body`]), which
+/// keeps the original capture. Returns the PNG's path, which the editor uses for its next save.
 #[tauri::command]
 pub async fn save_snip(
     app: AppHandle,
@@ -374,27 +373,22 @@ pub async fn save_snip(
         .map(percent_decode);
     let path = match target {
         Some(path) => {
-            let source = checked(&app, &path)?;
-            let replace = headers.contains_key("x-snip-replace");
-            let path = save_target(&source, replace, !project.is_empty());
-            fs::write(&path, png).map_err(|e| e.to_string())?;
-            if path != source {
-                library::inherit(&app, &source, &path);
+            let path = checked(&app, &path)?;
+            write_edit(&path, png, project)?;
+            path
+        }
+        None => {
+            let origin = Origin {
+                mode: "clipboard",
+                ..Origin::default()
+            };
+            let path = save_new(&app, png, &origin)?;
+            if !project.is_empty() {
+                write_atomic(&project_path(&path), project)?;
             }
             path
         }
-        None => save_new(
-            &app,
-            png,
-            &Origin {
-                mode: "clipboard",
-                ..Origin::default()
-            },
-        )?,
     };
-    if !project.is_empty() {
-        write_atomic(&project_path(&path), project)?;
-    }
     tray::refresh_recent(&app);
     Ok(path)
 }
@@ -586,47 +580,59 @@ mod tests {
 
     #[test]
     fn recognises_edited_copies() {
-        assert!(is_edited("Snipit_2026-03-07_09-05-02_edited"));
-        assert!(is_edited("Snipit_2026-03-07_09-05-02_edited_3"));
-        assert!(!is_edited("Snipit_2026-03-07_09-05-02"));
-        assert!(!is_edited("Snipit_2026-03-07_09-05-02_2"));
+        assert_eq!(edited_from("shot_edited"), Some("shot"));
+        assert_eq!(edited_from("shot_09-05-02_edited_3"), Some("shot_09-05-02"));
+        assert_eq!(edited_from("shot_09-05-02"), None);
+        assert_eq!(edited_from("shot_2"), None);
     }
 
     #[test]
-    fn edits_never_overwrite_the_original() {
+    fn a_capture_and_its_edited_copy_are_listed_once() {
+        let snip = |name: &str| Snip {
+            path: PathBuf::from(format!("{name}.png")),
+            name: name.into(),
+            modified: 0,
+            size: 0,
+            editable: false,
+            tags: Vec::new(),
+            app: None,
+            title: None,
+        };
+        let mut snips = [
+            "a",
+            "a_edited",
+            "b",
+            "c_edited",
+            "d",
+            "d_edited",
+            "d_edited_2",
+        ]
+        .map(snip)
+        .into();
+        hide_superseded(&mut snips);
+        let names: Vec<_> = snips.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["a_edited", "b", "c_edited", "d_edited", "d_edited_2"]
+        );
+    }
+
+    #[test]
+    fn edits_replace_the_capture_and_keep_its_original_in_the_project() {
         let dir = std::env::temp_dir().join(format!("snipit-edit-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let original = dir.join("shot.png");
-        fs::write(&original, b"").unwrap();
+        let shot = dir.join("shot.png");
+        fs::write(&shot, b"original").unwrap();
 
-        let first = edit_target(&original);
-        assert_eq!(first.file_name().unwrap(), "shot_edited.png");
-        fs::write(&first, b"").unwrap();
-        // Saving again from the edited copy updates it in place.
-        assert_eq!(edit_target(&first), first);
-        // Editing the original again (say, in a later session) makes a second copy.
-        assert_eq!(
-            edit_target(&original).file_name().unwrap(),
-            "shot_edited_2.png"
-        );
-        fs::remove_dir_all(&dir).unwrap();
-    }
+        // Without a project the original would be lost, so nothing is written.
+        assert!(write_edit(&shot, b"edited", b"").is_err());
+        assert_eq!(fs::read(&shot).unwrap(), b"original");
 
-    #[test]
-    fn presets_replace_a_capture_only_while_its_original_is_kept() {
-        let dir = std::env::temp_dir().join(format!("snipit-replace-test-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let capture = dir.join("shot.png");
-        fs::write(&capture, b"").unwrap();
-
-        // A new capture with a project to hold its pixels: replaced in place.
-        assert_eq!(save_target(&capture, true, true), capture);
-        // Without a project the original would be gone, so it's an ordinary edit.
-        assert_eq!(save_target(&capture, true, false), edit_target(&capture));
-        assert_eq!(save_target(&capture, false, true), edit_target(&capture));
-        // Once the capture has a project, its original lives there and must not be replaced.
-        fs::write(project_path(&capture), b"").unwrap();
-        assert_eq!(save_target(&capture, true, true), edit_target(&capture));
+        write_edit(&shot, b"edited", b"project").unwrap();
+        write_edit(&shot, b"edited again", b"project 2").unwrap();
+        assert_eq!(fs::read(&shot).unwrap(), b"edited again");
+        assert_eq!(fs::read(project_path(&shot)).unwrap(), b"project 2");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -659,7 +665,7 @@ mod tests {
         write_atomic(&path, b"one").unwrap();
         write_atomic(&path, b"two").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"two");
-        assert!(!path.with_extension("snip.tmp").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 

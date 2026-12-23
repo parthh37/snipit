@@ -87,7 +87,7 @@ The older format was `.snag`, a binary format; both `SNAG` and `SNAGX` are in th
 Snipit now has its own **`.snip`** project format on the same design. The format is documented in `src/editor/snipFile.ts`.
 
 ```
-Snipit_…_edited.snip  (ZIP)
+Snipit_….snip  (ZIP)
 ├── document.json   { format: "snipit", version: 1, image:{file,width,height}, crop, shapes:[…] }
 ├── metadata.json   { savedAt }  (to grow: app, window title, URL, OCR text, tags)
 ├── original.png    (untouched capture)
@@ -97,11 +97,11 @@ Snipit_…_edited.snip  (ZIP)
 
 **How saving works:**
 
-- Each save writes the flattened `<name>_edited.png`, which is what the gallery, Copy and sharing use.
-- It also writes `<name>_edited.snip` beside it.
+- Each save writes the flattened image over `<name>.png`, which is what the gallery, Copy and sharing use.
+- It writes `<name>.snip` beside it first. That holds the untouched capture, so there is one gallery entry per capture and the original can always be restored.
 - Opening that PNG again restores the original image plus every shape and the crop, so the annotations can be edited again.
 
-**Gallery:** cards that have a project show an **Editable** badge. Deleting a card moves both files to the Recycle Bin.
+**Gallery:** cards that have a project show an **Edited** badge. Deleting a card moves both files to the Recycle Bin.
 
 **Version handling:**
 
