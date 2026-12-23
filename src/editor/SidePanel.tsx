@@ -63,7 +63,8 @@ import {
   stepPointer,
 } from "./geometry";
 import { FONTS, stepLabel, type Tool } from "./types";
-import { EMOJI_FONT } from "./ShapeNode";
+import { MOD_KEY, isMac } from "../lib/platform";
+import { EMOJI_FONT } from "./types";
 
 export const TOOL_LABELS: Record<Tool, string> = {
   favorites: "Favorites",
@@ -102,6 +103,9 @@ interface Props {
   onQuickStyle: (tool: StyledTool, style: QuickStyle) => void;
   onSelectAll?: () => void;
   onResetSteps?: () => void;
+  /** The selected step's number, when exactly one step is selected. */
+  stepNumber?: number;
+  onStepNumber: (n: number) => void;
   /** How many objects are selected (the panel edits those as well as the tool). */
   selectedCount: number;
 }
@@ -581,7 +585,14 @@ export function StylePreview({
             fill="#000"
             opacity={s.dim / 100}
           />
-          <rect x="15" y="16" width="18" height="16" rx="3" fill="#eef2f7" />
+          <rect
+            x="15"
+            y="16"
+            width="18"
+            height="16"
+            rx={s.ellipse ? 9 : 3}
+            fill="#eef2f7"
+          />
         </>,
       );
     }
@@ -1251,6 +1262,15 @@ function Properties(props: Props) {
                   Reset
                 </button>
               </Row>
+              {props.stepNumber !== undefined && (
+                <SliderRow
+                  label="Number"
+                  min={1}
+                  max={Math.max(50, props.stepNumber)}
+                  value={props.stepNumber}
+                  onChange={(n) => props.onStepNumber(Math.round(n))}
+                />
+              )}
               <SliderRow
                 label="Size"
                 min={12}
@@ -1415,6 +1435,24 @@ function Properties(props: Props) {
       const set = (p: Partial<SpotlightStyle>) => onStyle("spotlight", p);
       return pad(
         <>
+          <Row label="Shape">
+            <ToggleGroup
+              value={s.ellipse ? "ellipse" : "rect"}
+              onChange={(v) => set({ ellipse: v === "ellipse" })}
+              options={[
+                {
+                  value: "rect",
+                  title: "Rectangle",
+                  icon: <span className="text-xs">▭</span>,
+                },
+                {
+                  value: "ellipse",
+                  title: "Ellipse",
+                  icon: <span className="text-xs">◯</span>,
+                },
+              ]}
+            />
+          </Row>
           <SliderRow
             label="Dim"
             min={10}
@@ -1634,8 +1672,11 @@ function Properties(props: Props) {
       return pad(
         <p className="text-[11px] text-zinc-500">
           Click objects to select them (Shift-click adds more), or drag a box
-          around several. Drag to move them; arrow keys nudge. To move part of
-          the image itself, use Selection or Magic Wand.
+          around several. Drag to move them; arrow keys nudge. Hold{" "}
+          {isMac ? "⌥" : "Alt"} while dragging to leave a copy behind, Shift to
+          keep straight, or {MOD_KEY} to stop objects lining up. Right-click to
+          change what is in front. To move part of the image itself, use
+          Selection or Magic Wand.
         </p>,
       );
     case "cutout": {
@@ -1686,8 +1727,8 @@ function Properties(props: Props) {
     case "crop":
       return pad(
         <p className="text-[11px] text-zinc-500">
-          Drag the handles or draw a new box, then press Enter or Crop. Esc
-          cancels.
+          Drag the handles or draw a new box, then press Enter or Crop. Type an
+          exact size or pick a proportion in the bar under the box. Esc cancels.
         </p>,
       );
     case "favorites":

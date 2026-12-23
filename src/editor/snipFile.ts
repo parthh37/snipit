@@ -93,14 +93,18 @@ export async function encodeSnip(doc: {
 }): Promise<Uint8Array> {
   const now = doc.now ?? new Date();
   const assets: ZipEntry[] = [];
-  const shapes: StoredShape[] = doc.shapes.map((shape) => {
-    if (shape.type !== "image") return shape;
+  const shapes: StoredShape[] = [];
+  for (const shape of doc.shapes) {
+    if (shape.type !== "image") {
+      shapes.push(shape);
+      continue;
+    }
     // eslint-disable-next-line @typescript-eslint/no-unused-vars -- dropped from the JSON
     const { image, png, ...rest } = shape;
     const asset = `assets/${safeName(shape.id)}.png`;
-    assets.push({ name: asset, data: new Uint8Array(png) });
-    return { ...rest, asset };
-  });
+    assets.push({ name: asset, data: new Uint8Array(await png) });
+    shapes.push({ ...rest, asset });
+  }
   const document: DocumentJson = {
     format: SNIP_FORMAT,
     version: SNIP_VERSION,

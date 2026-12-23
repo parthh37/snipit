@@ -203,6 +203,8 @@ export interface HighlightShape extends Base {
   width: number;
   height: number;
   color: string;
+  /** How it tints: `multiply` (the default) keeps dark text, `screen` works on dark areas. */
+  blend?: "multiply" | "screen";
 }
 
 export type LensShape = "oval" | "rect" | "rounded";
@@ -229,6 +231,7 @@ export interface SpotlightShape extends Base {
   height: number;
   /** How dark the rest of the image gets, in percent. */
   dim: number;
+  ellipse?: boolean;
 }
 
 /** Simplify: a flat block standing in for detailed UI. */
@@ -248,11 +251,14 @@ export interface StampShape extends Base {
   height: number;
 }
 
+/** A picture's PNG bytes, which may still be being compressed: the edit shows at once. */
+export type PngBytes = ArrayBuffer | Promise<ArrayBuffer>;
+
 export interface ImageShape extends Base {
   type: "image";
-  image: HTMLImageElement;
+  image: HTMLImageElement | HTMLCanvasElement;
   /** The image's PNG bytes, kept so a `.snip` can store it. */
-  png: ArrayBuffer;
+  png: PngBytes;
   width: number;
   height: number;
 }
@@ -286,8 +292,8 @@ export interface Area {
 
 /** The background after pixel edits (fill, eraser, cut out, moved selections). */
 export interface BaseImage {
-  image: HTMLImageElement;
-  png: ArrayBuffer;
+  image: HTMLImageElement | HTMLCanvasElement;
+  png: PngBytes;
   width: number;
   height: number;
 }
@@ -305,6 +311,7 @@ export interface DocState {
 
 export const FONT_FAMILY =
   '"Segoe UI Variable", "Segoe UI", system-ui, sans-serif';
+export const EMOJI_FONT = '"Segoe UI Emoji", "Apple Color Emoji", sans-serif';
 export const TEXT_LINE_HEIGHT = 1.2;
 
 export const FONTS = [

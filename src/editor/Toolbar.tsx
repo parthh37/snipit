@@ -17,6 +17,7 @@ import {
 } from "./icons";
 import { Popover } from "./controls";
 import { TOOL_LABELS } from "./SidePanel";
+import { keys } from "../lib/platform";
 import type { Tool } from "./types";
 
 /** Every tool, in Snagit's order: the default bar first, then the More menu's. */
@@ -76,6 +77,7 @@ export const TOOL_KEYS: Partial<Record<Tool, string>> = {
   step: "N",
   eraser: "E",
   magnify: "Z",
+  spotlight: "O",
 };
 
 const BAR_KEY = "snipit.editor.toolbar";
@@ -165,7 +167,7 @@ export default function Toolbar(p: Props) {
         </button>
         <div className="mx-1 h-9 w-px self-center bg-zinc-200 dark:bg-zinc-700" />
         <SmallTool
-          title="Undo (Ctrl+Z)"
+          title={`Undo (${keys("Ctrl+Z")})`}
           label="Undo"
           disabled={!p.canUndo}
           onClick={p.onUndo}
@@ -173,7 +175,7 @@ export default function Toolbar(p: Props) {
           <UndoIcon />
         </SmallTool>
         <SmallTool
-          title="Redo (Ctrl+Y)"
+          title={`Redo (${keys("Ctrl+Shift+Z")})`}
           label="Redo"
           disabled={!p.canRedo}
           onClick={p.onRedo}
@@ -185,7 +187,7 @@ export default function Toolbar(p: Props) {
       <div className="flex items-center gap-2 pl-2">
         <button
           type="button"
-          title="Copy the whole image to the clipboard (Ctrl+C)"
+          title={`Copy the whole image to the clipboard (${keys("Ctrl+C")})`}
           onClick={p.onCopy}
           disabled={p.busy}
           className="flex h-8 items-center gap-1.5 rounded px-2.5 text-sm text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:text-zinc-200 dark:hover:bg-zinc-800"
@@ -195,7 +197,7 @@ export default function Toolbar(p: Props) {
         </button>
         <button
           type="button"
-          title="Save to the library (Ctrl+S)"
+          title={`Save to the library (${keys("Ctrl+S")})`}
           onClick={p.onSave}
           disabled={p.busy}
           className="flex h-8 items-center gap-1.5 rounded bg-brand-600 px-3.5 text-sm font-medium text-white shadow-sm hover:bg-brand-500 disabled:opacity-60"

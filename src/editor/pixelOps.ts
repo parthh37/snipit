@@ -47,14 +47,27 @@ export async function canvasPngBuffer(canvas: HTMLCanvasElement) {
   return blob.arrayBuffer();
 }
 
-export async function toBase(canvas: HTMLCanvasElement): Promise<BaseImage> {
-  const png = await canvasPngBuffer(canvas);
-  return {
+/**
+ * The finished canvas as the document's picture. It shows at once; compressing it goes on in
+ * the background, and then the compressed image takes over so that undo steps stay small.
+ */
+export function toBase(canvas: HTMLCanvasElement): BaseImage {
+  const png = canvasPngBuffer(canvas);
+  const base: BaseImage = {
     png,
-    image: await loadImage(png),
+    image: canvas,
     width: canvas.width,
     height: canvas.height,
   };
+  png
+    .then(async (bytes) => {
+      base.image = await loadImage(bytes);
+      base.png = bytes;
+    })
+    .catch(() => {
+      // Saving waits for `png` and reports the error.
+    });
+  return base;
 }
 
 function parseColor(color: string): [number, number, number] {
@@ -99,7 +112,8 @@ export function colorMask(
   const mask = new Uint8Array(w * h);
   const sx = Math.floor(x);
   const sy = Math.floor(y);
-  if (sx < 0 || sy < 0 || sx >= w || sy >= h) return { mask, bbox: null };
+  if (sx < 0 || sy < 0 || sx >= w || sy >= h)
+    return { mask, bbox: null, ref: [0, 0, 0, 0] };
   const i0 = (sy * w + sx) * 4;
   const ref = [data[i0], data[i0 + 1], data[i0 + 2], data[i0 + 3]];
   // Tolerance is a percentage of the largest possible RGBA distance.
@@ -133,7 +147,7 @@ export function colorMask(
       if (py < h - 1) visit(p + w);
     }
   }
-  return { mask, bbox: maskBounds(mask, w, h) };
+  return { mask, bbox: maskBounds(mask, w, h), ref };
 }
 
 export function maskBounds(
@@ -203,12 +217,48 @@ export function paintMask(
   mask: Uint8Array,
   color: string,
   opacity: number,
+  /** The colour that was clicked, to blend the fill into smoothed edges. */
+  from?: number[],
 ) {
   const g = ctx2d(canvas);
-  const img = g.getImageData(0, 0, canvas.width, canvas.height);
+  const { width: w, height: h } = canvas;
+  const img = g.getImageData(0, 0, w, h);
   const d = img.data;
   const [r, gr, b] = parseColor(color);
-  const a = Math.max(0, Math.min(1, opacity));
+  const full = Math.max(0, Math.min(1, opacity));
+  // Pixels just outside the mask are often half the old colour (smoothed text and curves).
+  // Left alone they make a fringe around the fill, so swap the old colour's share of them.
+  if (from) {
+    const src = d.slice();
+    for (let p = 0; p < mask.length; p++) {
+      if (mask[p]) continue;
+      const x = p % w;
+      const y = (p - x) / w;
+      const steps: number[] = [];
+      if (x > 0 && mask[p - 1]) steps.push(1);
+      if (x < w - 1 && mask[p + 1]) steps.push(-1);
+      if (y > 0 && mask[p - w]) steps.push(w);
+      if (y < h - 1 && mask[p + w]) steps.push(-w);
+      if (!steps.length) continue;
+      // The next pixel further out stands in for the colour on the other side of the edge.
+      const step = steps[0];
+      const q = p + step;
+      const wraps = Math.abs(step) === 1 && Math.floor(q / w) !== y;
+      if (q < 0 || q >= mask.length || wraps || mask[q]) continue;
+      let dot = 0;
+      let len = 0;
+      for (let c = 0; c < 3; c++) {
+        const span = from[c] - src[q * 4 + c];
+        dot += (src[p * 4 + c] - src[q * 4 + c]) * span;
+        len += span * span;
+      }
+      const share = len > 900 ? Math.max(0, Math.min(1, dot / len)) * full : 0;
+      const to = [r, gr, b];
+      for (let c = 0; c < 3; c++)
+        d[p * 4 + c] = src[p * 4 + c] + share * (to[c] - from[c]);
+    }
+  }
+  const a = full;
   for (let p = 0; p < mask.length; p++) {
     if (!mask[p]) continue;
     const i = p * 4;
@@ -348,15 +398,37 @@ export function eraseStroke(
   g.globalCompositeOperation = "destination-out";
   g.strokeStyle = `rgba(0,0,0,${opacity})`;
   g.lineWidth = width;
-  g.lineCap = antialias ? "round" : "square";
+  g.lineCap = "round";
   g.lineJoin = "round";
-  g.imageSmoothingEnabled = antialias;
   g.beginPath();
   g.moveTo(points[0], points[1]);
   if (points.length === 2) g.lineTo(points[0] + 0.01, points[1]);
   for (let i = 2; i < points.length; i += 2) g.lineTo(points[i], points[i + 1]);
-  g.stroke();
+  if (antialias) {
+    g.stroke();
+    g.restore();
+    return;
+  }
   g.restore();
+  // Canvas strokes are always smoothed, so a hard-edged eraser goes through a mask.
+  const stroke = document.createElement("canvas");
+  stroke.width = canvas.width;
+  stroke.height = canvas.height;
+  const sg = ctx2d(stroke);
+  sg.lineWidth = width;
+  sg.lineCap = "round";
+  sg.lineJoin = "round";
+  sg.beginPath();
+  sg.moveTo(points[0], points[1]);
+  if (points.length === 2) sg.lineTo(points[0] + 0.01, points[1]);
+  for (let i = 2; i < points.length; i += 2)
+    sg.lineTo(points[i], points[i + 1]);
+  sg.stroke();
+  const m = sg.getImageData(0, 0, canvas.width, canvas.height).data;
+  const img = g.getImageData(0, 0, canvas.width, canvas.height);
+  for (let i = 3; i < m.length; i += 4)
+    if (m[i] > 127) img.data[i] *= 1 - opacity;
+  g.putImageData(img, 0, 0);
 }
 
 /** The most common colour in an area (coarsely quantised), for Simplify blocks. */

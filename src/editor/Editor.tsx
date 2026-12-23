@@ -40,7 +40,28 @@ import {
   shapeMask,
   toBase,
 } from "./pixelOps";
-import { shapeBounds, stepPointer } from "./geometry";
+import {
+  fitRatio,
+  contains,
+  keepInside,
+  overlaps,
+  shapeBounds,
+  simplifyPoints,
+  snapBox,
+  steadyPoints,
+  stepPointer,
+  strokeTouches,
+} from "./geometry";
+import { brightness, drawImageShape } from "./canvasOps";
+import {
+  copiesOf,
+  cutCrop,
+  cutShapes,
+  removeShapes,
+  reorder,
+  type Order,
+} from "./documentOps";
+import { isMac, keys as keyLabel, modHeld } from "../lib/platform";
 import {
   QUICK_STYLE_TOOLS,
   loadFavorites,
@@ -127,6 +148,11 @@ export function toolOf(shape: Shape): Tool {
   }
 }
 
+/** Text and callouts are edited with either tool, so both tools pick up both. */
+const sameFamily = (a: Tool, b: Tool) =>
+  a === b ||
+  ((a === "text" || a === "callout") && (b === "text" || b === "callout"));
+
 const PANEL_KEY = "snipit.editor.panel";
 function panelInitiallyOpen() {
   try {
@@ -206,6 +232,24 @@ const union = (a: Area, b: Area): Area => {
     height: Math.max(a.y + a.height, b.y + b.height) - y,
   };
 };
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+/** What a queued task uses of the editor, as it is when the task starts. */
+interface Live {
+  settleCrop: () => DocState;
+  save: (state: DocState) => Promise<void>;
+  savedDoc: DocState;
+  baseCanvas: () => HTMLCanvasElement;
+  pictureAt: (hit: (bounds: Area) => boolean) => Picture;
+}
+type Task = (now: Live) => Promise<void>;
+
+interface Picture {
+  canvas: HTMLCanvasElement;
+  /** Leaves out the objects that are now part of the picture. */
+  rest: (shapes: Shape[]) => Shape[];
+}
+
 const norm = (
   a: { x: number; y: number },
   b: { x: number; y: number },
@@ -345,11 +389,25 @@ export default function Editor({
   const skipFit = useRef(false);
   /** An object is being dragged: it shows past the canvas edge until dropped. */
   const [moving, setMoving] = useState(false);
+  /** Lines shown while a dragged object lines up with something. */
+  const [guides, setGuides] = useState<{ x: number | null; y: number | null }>({
+    x: null,
+    y: null,
+  });
+  /** The right-click menu, at a point in the canvas area. */
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  /** The object under a press that started a drawing; a plain click selects it instead. */
+  const pressed = useRef<string | null>(null);
+  const brushRef = useRef<Konva.Circle>(null);
   const [busy, setBusy] = useState(false);
+  /** Changes when the next task can start, for the render that starts it. */
+  const [, setTaskCount] = useState(0);
   /** Where the next step of each sequence starts after a Reset. */
   const stepReset = useRef<Partial<Record<StepSequence, number>>>({});
 
   const [cropDraft, setCropDraft] = useState<Area | null>(null);
+  /** Width ÷ height the crop keeps to; `null` is free. */
+  const [cropRatio, setCropRatio] = useState<number | null>(null);
   const toolBeforeCrop = useRef<Tool>("arrow");
 
   const [zoom, setZoom] = useState<View | null>(null);
@@ -407,7 +465,7 @@ export default function Editor({
 
   // ---- view: crop area, zoom and pan --------------------------------------------------------
 
-  const bg: HTMLImageElement | undefined = base?.image ?? original;
+  const bg: BaseImage["image"] | undefined = base?.image ?? original;
   const iw = base?.width ?? original?.naturalWidth ?? 0;
   const ih = base?.height ?? original?.naturalHeight ?? 0;
   const dpr = window.devicePixelRatio;
@@ -538,6 +596,14 @@ export default function Editor({
         position: stage.position(),
       };
       uiLayerRef.current?.visible(false);
+      // Text being typed is drawn by the textarea over the canvas, so show it for the export.
+      const typing = editingRef.current;
+      const typed = state.shapes.find((s) => s.id === typing?.id);
+      const typedNode = typed && contentRef.current?.findOne(`#${typed.id}`);
+      const label = (typedNode as Konva.Group | undefined)?.findOne("Text");
+      const hidden = { opacity: typedNode?.opacity(), label: label?.visible() };
+      typedNode?.opacity(typed?.opacity ?? 1);
+      label?.visible(true);
       // The effects are added below from `state`, which may be newer than what is on screen
       // (a crop applied a moment ago).
       frameLayerRef.current?.visible(false);
@@ -551,6 +617,8 @@ export default function Editor({
         stage.size(onScreen.size);
         stage.scale(onScreen.scale);
         stage.position(onScreen.position);
+        if (hidden.opacity !== undefined) typedNode?.opacity(hidden.opacity);
+        if (hidden.label !== undefined) label?.visible(hidden.label);
         uiLayerRef.current?.visible(true);
         frameLayerRef.current?.visible(true);
       }
@@ -573,7 +641,7 @@ export default function Editor({
         shapes: state.shapes,
         base: state.base
           ? {
-              png: new Uint8Array(state.base.png),
+              png: new Uint8Array(await state.base.png),
               width: state.base.width,
               height: state.base.height,
             }
@@ -588,20 +656,16 @@ export default function Editor({
     [renderCanvas, iw, ih, original, onSaved, path],
   );
 
-  const run = useCallback(
-    async (task: () => Promise<void>) => {
-      if (busy) return;
-      setBusy(true);
-      try {
-        await task();
-      } catch (e) {
-        notify(errorMessage(e));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [busy, notify],
-  );
+  /**
+   * Tasks run one after another, each on the document the one before it left: erasing twice
+   * in quick succession, or saving right after, must not lose anything.
+   */
+  const queue = useRef<Task[]>([]);
+  const running = useRef(false);
+  const run = (task: Task) => {
+    queue.current.push(task);
+    setBusy(true);
+  };
 
   // ---- crop ---------------------------------------------------------------------------------
 
@@ -653,6 +717,7 @@ export default function Editor({
     setSelectedIds([]);
     if (next === "crop") {
       toolBeforeCrop.current = tool;
+      setCropRatio(null);
       setCropDraft(crop ?? full);
       setZoom(null);
       setToolState("crop");
@@ -661,27 +726,27 @@ export default function Editor({
   };
 
   const copy = () =>
-    run(async () => {
-      const state = settleCrop();
+    run(async (now) => {
+      const state = now.settleCrop();
       await api.copyPng(await canvasPng(renderCanvas(state)));
-      if (state !== savedDoc) await save(state);
+      if (state !== now.savedDoc) await now.save(state);
       window.clearTimeout(copiedTimer.current);
       setCopied(true);
       copiedTimer.current = window.setTimeout(() => setCopied(false), 1500);
     });
 
   const saveNow = () =>
-    run(async () => {
-      await save(settleCrop());
+    run(async (now) => {
+      await now.save(now.settleCrop());
       notify("Saved to the library");
     });
 
   const close = () =>
-    run(async () => {
-      const state = settleCrop();
-      if (state !== savedDoc) {
+    run(async (now) => {
+      const state = now.settleCrop();
+      if (state !== now.savedDoc) {
         try {
-          await save(state);
+          await now.save(state);
         } catch (e) {
           const discard = window.confirm(
             `Couldn't save your changes: ${errorMessage(e)}\n\nClose anyway and discard them?`,
@@ -699,6 +764,8 @@ export default function Editor({
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      // Finish what was started on the old document first.
+      while (running.current || queue.current.length) await wait(20);
       if (saveRef.current.dirty) await saveRef.current.save().catch(() => {});
       const originalBytes = doc.project
         ? doc.project.original
@@ -734,7 +801,7 @@ export default function Editor({
   // ---- shape edits ----------------------------------------------------------------------------
 
   const setEffects = (next: Effects) =>
-    history.commit({ ...history.present, effects: next });
+    history.commitMerged({ ...history.present, effects: next }, "effects");
 
   const commitShapes = (next: Shape[]) =>
     history.commit({ ...history.present, shapes: next });
@@ -789,14 +856,19 @@ export default function Editor({
     const targets = selected.filter((s) => toolOf(s) === t);
     if (!targets.length) return;
     const ids = new Set(targets.map((s) => s.id));
-    commitShapes(
-      shapes.map((s) => {
-        if (!ids.has(s.id)) return s;
-        const next = { ...s, ...shapePatch(s, patch, bg ?? null) } as Shape;
-        return next.type === "text" || next.type === "callout"
-          ? fitText(next)
-          : next;
-      }),
+    history.commitMerged(
+      {
+        ...history.present,
+        shapes: shapes.map((s) => {
+          if (!ids.has(s.id)) return s;
+          const next = { ...s, ...shapePatch(s, patch, bg ?? null) } as Shape;
+          return next.type === "text" || next.type === "callout"
+            ? fitText(next)
+            : next;
+        }),
+      },
+      // Dragging one slider is one undo step.
+      `style:${Object.keys(patch).join()}:${[...ids].join()}`,
     );
   };
 
@@ -808,10 +880,44 @@ export default function Editor({
 
   const removeSelected = () => {
     if (!selectedIds.length) return;
-    const ids = new Set(selectedIds);
-    commitShapes(shapes.filter((s) => !ids.has(s.id)));
+    commitShapes(removeShapes(shapes, selectedIds));
     setSelectedIds([]);
   };
+
+  const duplicateSelected = () => {
+    if (!selected.length) return;
+    const by = Math.round(16 / viewRef.current.scale);
+    const copies = copiesOf(shapes, selectedIds, by, by, newId);
+    commitShapes([...shapes, ...copies]);
+    setSelectedIds(copies.map((s) => s.id));
+  };
+
+  const reorderSelected = (order: Order) => {
+    if (selected.length) commitShapes(reorder(shapes, selectedIds, order));
+  };
+
+  const setStepNumber = (n: number) => {
+    if (single?.type !== "step") return;
+    history.commitMerged(
+      {
+        ...history.present,
+        shapes: shapes.map((s) => (s === single ? { ...single, n } : s)),
+      },
+      `step:${single.id}`,
+    );
+  };
+
+  /** Back to the capture as it was taken; undo brings the edits back. */
+  const restoreOriginal = () => {
+    finishEditing();
+    if (cropping) leaveCrop(true);
+    skipFit.current = true;
+    setSelectedIds([]);
+    setZoom(null);
+    history.commit(EMPTY_DOC);
+    notify(`Original restored. ${keyLabel("Ctrl+Z")} brings your edits back`);
+  };
+  const edited = shapes.length > 0 || !!crop || !!base || hasEffects(effects);
 
   const selectAllOf = (t: Tool) => {
     const ids = shapes
@@ -909,22 +1015,47 @@ export default function Editor({
 
   const baseCanvas = () => canvasOf(bg!, iw, ih);
 
+  /**
+   * The picture for a pixel tool to work on. Moved selections and pasted images that `hit`
+   * says it touches become part of it, so the tool acts on what is visible there. One that
+   * hangs over the edge stays an object: the picture has no room for it.
+   */
+  const pictureAt = (hit: (bounds: Area) => boolean): Picture => {
+    const canvas = baseCanvas();
+    const merged = new Set<string>();
+    for (const s of shapes) {
+      if (s.type !== "image") continue;
+      const b = shapeBounds(s);
+      const inside =
+        b.x >= -0.5 &&
+        b.y >= -0.5 &&
+        b.x + b.width <= iw + 0.5 &&
+        b.y + b.height <= ih + 0.5;
+      if (!inside || !hit(b)) continue;
+      drawImageShape(canvas, s);
+      merged.add(s.id);
+    }
+    return {
+      canvas,
+      rest: (all) => (merged.size ? all.filter((s) => !merged.has(s.id)) : all),
+    };
+  };
+
   /** Lifts the masked pixels into a movable image object, leaving a filled hole. */
-  const liftToObject = async (
+  const liftToObject = (
+    { canvas, rest }: Picture,
     mask: Uint8Array,
     bbox: Area,
     fill: "transparent" | "auto",
   ) => {
-    const canvas = baseCanvas();
     const piece = liftMask(canvas, mask, bbox, fill);
-    const [nextBase, png] = await Promise.all([
-      toBase(canvas),
-      canvasPngBuffer(piece),
-    ]);
+    const nextBase = toBase(canvas);
+    const png = canvasPngBuffer(piece);
+    png.catch(() => {}); // Saving waits for it and reports the error.
     const shape: Shape = {
       id: newId(),
       type: "image",
-      image: await loadImage(png),
+      image: piece,
       png,
       x: bbox.x,
       y: bbox.y,
@@ -934,34 +1065,39 @@ export default function Editor({
     history.commitWith((present) => ({
       ...present,
       base: nextBase,
-      shapes: [...present.shapes, shape],
+      shapes: [...rest(present.shapes), shape],
     }));
     setSelectedIds([shape.id]);
   };
 
   const fillAt = (p: { x: number; y: number }) =>
-    run(async () => {
+    run(async (now) => {
       const s = styles.fill;
-      const canvas = baseCanvas();
-      const { mask, bbox } = colorMask(canvas, p.x, p.y, s.tolerance);
+      const { canvas, rest } = now.pictureAt((b) => contains(b, p));
+      const { mask, bbox, ref } = colorMask(canvas, p.x, p.y, s.tolerance);
       if (!bbox) return;
-      paintMask(canvas, mask, s.color, s.opacity);
-      const nextBase = await toBase(canvas);
-      history.commitWith((present) => ({ ...present, base: nextBase }));
+      paintMask(canvas, mask, s.color, s.opacity, ref);
+      const nextBase = toBase(canvas);
+      history.commitWith((present) => ({
+        ...present,
+        base: nextBase,
+        shapes: rest(present.shapes),
+      }));
     });
 
   const wandAt = (p: { x: number; y: number }) =>
-    run(async () => {
+    run(async (now) => {
       const s = styles.magicwand;
+      const picture = now.pictureAt((b) => contains(b, p));
       const { mask, bbox } = colorMask(
-        baseCanvas(),
+        picture.canvas,
         p.x,
         p.y,
         s.tolerance,
         s.global,
       );
       if (!bbox) return;
-      await liftToObject(mask, bbox, s.fillMode);
+      liftToObject(picture, mask, bbox, s.fillMode);
     });
 
   // ---- drawing ------------------------------------------------------------------------------
@@ -986,10 +1122,24 @@ export default function Editor({
     });
     const start = inside(pointer());
     const previous = cropDraft;
+    /** The box from the pressed corner to the pointer, keeping the chosen proportion. */
+    const boxTo = (evt: PointerEvent): Area => {
+      const p = inside(pointerOf(evt));
+      const ratio = evt.shiftKey ? (cropRatio ?? 1) : cropRatio;
+      if (!ratio) return norm(start, p);
+      const w = Math.min(
+        Math.abs(p.x - start.x),
+        Math.abs(p.y - start.y) * ratio,
+      );
+      return norm(start, {
+        x: start.x + Math.sign(p.x - start.x) * w,
+        y: start.y + (Math.sign(p.y - start.y) * w) / ratio,
+      });
+    };
     trackPointer(
-      (evt) => setCropDraft(norm(start, inside(pointerOf(evt)))),
+      (evt) => setCropDraft(boxTo(evt)),
       (evt) => {
-        const a = norm(start, inside(pointerOf(evt)));
+        const a = boxTo(evt);
         const tiny = 4 / viewRef.current.scale;
         setCropDraft(
           a.width < tiny || a.height < tiny ? previous : clampArea(a),
@@ -1025,7 +1175,8 @@ export default function Editor({
       finishEditing();
       return;
     }
-    if (e.evt.button !== 0 || !bg) return;
+    // On a Mac, Ctrl+click is a right click.
+    if (e.evt.button !== 0 || (isMac && e.evt.ctrlKey) || !bg) return;
     if (cropping) {
       startCropDrag(e);
       return;
@@ -1033,9 +1184,10 @@ export default function Editor({
     // Clicks on transformer anchors and handles belong to them.
     if (e.target.getLayer() === uiLayerRef.current) return;
     e.evt.preventDefault();
-    const additive = e.evt.shiftKey || e.evt.ctrlKey;
+    const additive = e.evt.shiftKey || modHeld(e.evt);
     if (!additive) setSelectedIds([]);
     const start = pointer();
+    pressed.current = e.target.findAncestor(".shape")?.id() ?? null;
 
     switch (tool) {
       case "move":
@@ -1068,10 +1220,10 @@ export default function Editor({
         return;
       }
       case "fill":
-        void fillAt(start);
+        fillAt(start);
         return;
       case "magicwand":
-        void wandAt(start);
+        wandAt(start);
         return;
       case "eraser": {
         const s = styles.eraser;
@@ -1080,16 +1232,25 @@ export default function Editor({
         trackPointer(
           (evt) => {
             const p = pointerOf(evt);
-            pts.push(p.x, p.y);
+            // Shift erases in a straight line.
+            if (evt.shiftKey) pts.splice(2, Infinity, p.x, p.y);
+            else pts.push(p.x, p.y);
+            placeBrush(p);
             setOverlay({ kind: "erase", points: [...pts], width: s.width });
           },
           () => {
             setOverlay(null);
-            void run(async () => {
-              const canvas = baseCanvas();
+            run(async (now) => {
+              const { canvas, rest } = now.pictureAt((b) =>
+                strokeTouches(pts, s.width / 2, b),
+              );
               eraseStroke(canvas, pts, s.width, s.opacity, s.antialias);
-              const nextBase = await toBase(canvas);
-              history.commitWith((present) => ({ ...present, base: nextBase }));
+              const nextBase = toBase(canvas);
+              history.commitWith((present) => ({
+                ...present,
+                base: nextBase,
+                shapes: rest(present.shapes),
+              }));
             });
           },
         );
@@ -1127,7 +1288,7 @@ export default function Editor({
             setOverlay(null);
             const o = last as Extract<Overlay, { kind: "select" }> | null;
             if (!o || o.area.width < 3 || o.area.height < 3) return;
-            void run(async () => {
+            run(async (now) => {
               const { mask, bbox } = shapeMask(
                 iw,
                 ih,
@@ -1135,7 +1296,9 @@ export default function Editor({
                 o.area,
                 o.points,
               );
-              if (bbox) await liftToObject(mask, bbox, s.fillMode);
+              if (!bbox) return;
+              const picture = now.pictureAt((b) => overlaps(b, bbox));
+              liftToObject(picture, mask, bbox, s.fillMode);
             });
           },
         );
@@ -1143,20 +1306,21 @@ export default function Editor({
       }
       case "cutout": {
         const s = styles.cutout;
-        const band = (p: { x: number; y: number }): Overlay => ({
-          kind: "band",
-          vertical: s.vertical,
-          from: clamp(
-            Math.min(s.vertical ? start.x : start.y, s.vertical ? p.x : p.y),
-            0,
-            s.vertical ? iw : ih,
-          ),
-          to: clamp(
-            Math.max(s.vertical ? start.x : start.y, s.vertical ? p.x : p.y),
-            0,
-            s.vertical ? iw : ih,
-          ),
-        });
+        // Only what is showing can be cut, not parts already cropped away.
+        const lowest = Math.max(0, s.vertical ? area.x : area.y);
+        const highest = Math.min(
+          s.vertical ? iw : ih,
+          s.vertical ? area.x + area.width : area.y + area.height,
+        );
+        const band = (p: { x: number; y: number }): Overlay => {
+          const [a, b] = s.vertical ? [start.x, p.x] : [start.y, p.y];
+          return {
+            kind: "band",
+            vertical: s.vertical,
+            from: Math.round(clamp(Math.min(a, b), lowest, highest)),
+            to: Math.round(clamp(Math.max(a, b), lowest, highest)),
+          };
+        };
         let last: Overlay | null = null;
         trackPointer(
           (evt) => {
@@ -1167,27 +1331,30 @@ export default function Editor({
             setOverlay(null);
             const o = last as Extract<Overlay, { kind: "band" }> | null;
             if (!o || o.to - o.from < 2) return;
-            void run(async () => {
+            if (o.from <= lowest && o.to >= highest) {
+              notify("Leave part of the image: this would cut out all of it");
+              return;
+            }
+            run(async (now) => {
               const { canvas, shift } = cutOut(
-                baseCanvas(),
+                now.baseCanvas(),
                 o.vertical,
                 o.from,
                 o.to,
                 s.edge,
               );
-              const nextBase = await toBase(canvas);
+              const nextBase = toBase(canvas);
               history.commitWith((present) => ({
                 ...present,
-                crop: null,
+                crop: cutCrop(present.crop, o.vertical, o.from, o.to, shift),
                 base: nextBase,
-                // Objects beyond the cut move back with the image.
-                shapes: present.shapes.map((sh) => {
-                  const pos = o.vertical ? sh.x : sh.y;
-                  if (pos < o.to) return sh;
-                  return o.vertical
-                    ? { ...sh, x: sh.x - shift }
-                    : { ...sh, y: sh.y - shift };
-                }),
+                shapes: cutShapes(
+                  present.shapes,
+                  o.vertical,
+                  o.from,
+                  o.to,
+                  shift,
+                ),
               }));
             });
           },
@@ -1258,6 +1425,7 @@ export default function Editor({
           height: 0,
           color: styles.highlighter.color,
           opacity: styles.highlighter.opacity,
+          blend: "multiply",
         });
         break;
       case "blur": {
@@ -1295,6 +1463,7 @@ export default function Editor({
           width: 0,
           height: 0,
           dim: styles.spotlight.dim,
+          ellipse: styles.spotlight.ellipse,
         });
         break;
       case "simplify": {
@@ -1402,7 +1571,13 @@ export default function Editor({
         return;
     }
     trackPointer(
-      (evt) => onDraftMove(start, pointerOf(evt), evt.shiftKey),
+      (evt) => {
+        // A fast pen reports several positions per frame; use them all for a true curve.
+        const all =
+          draftRef.current?.type === "pen" ? evt.getCoalescedEvents?.() : null;
+        for (const each of all?.length ? all : [evt])
+          onDraftMove(start, pointerOf(each), evt.shiftKey);
+      },
       () => onDraftUp(start),
     );
   };
@@ -1428,19 +1603,33 @@ export default function Editor({
         });
         return;
       }
-      case "pen":
+      case "pen": {
+        if (shift) {
+          // Shift draws a straight line, like the Line tool.
+          setDraft({ ...current, points: [0, 0, ...snap45(dx, dy)] });
+          return;
+        }
+        const n = current.points.length;
+        const moved = Math.hypot(
+          dx - current.points[n - 2],
+          dy - current.points[n - 1],
+        );
+        if (moved * viewRef.current.scale < 1) return;
         setDraft({ ...current, points: [...current.points, dx, dy] });
         return;
+      }
       default: {
         if (shift && current.type !== "text" && current.type !== "callout") {
           const side = Math.max(Math.abs(dx), Math.abs(dy));
           dx = Math.sign(dx || 1) * side;
           dy = Math.sign(dy || 1) * side;
         }
-        setDraft({
-          ...current,
-          ...norm(start, { x: start.x + dx, y: start.y + dy }),
-        } as Shape);
+        const box = norm(start, { x: start.x + dx, y: start.y + dy });
+        const next = { ...current, ...box } as Shape;
+        // Multiplying a colour onto a dark background leaves it dark, so lighten there.
+        if (next.type === "highlight" && bg)
+          next.blend = brightness(bg, box) < 0.4 ? "screen" : "multiply";
+        setDraft(next);
       }
     }
   };
@@ -1457,9 +1646,19 @@ export default function Editor({
         if (Math.hypot(current.points[2], current.points[3]) < tiny)
           shape = null;
         break;
-      case "pen":
-        if (current.points.length < 4) shape = null;
+      case "pen": {
+        const px = 1 / viewRef.current.scale;
+        if (current.points.length < 4) {
+          // A click leaves a dot.
+          shape = { ...current, points: [0, 0, 0.01, 0] };
+          break;
+        }
+        const points = current.smooth
+          ? steadyPoints(current.points)
+          : current.points;
+        shape = { ...current, points: simplifyPoints(points, px * 0.5) };
         break;
+      }
       case "stamp": {
         const size =
           current.width < tiny ? 72 : Math.max(current.width, current.height);
@@ -1497,6 +1696,11 @@ export default function Editor({
               current.padding
             : current.y;
         shape = fitText({ ...current, y, width });
+        // Near an edge, slide back onto the image rather than growing the canvas.
+        shape = {
+          ...shape,
+          ...keepInside(shape.x, shape.y, width, shape.height, area),
+        };
         break;
       }
       case "callout": {
@@ -1506,12 +1710,36 @@ export default function Editor({
           : current.width;
         const minH = measureText(current, width);
         const height = clicked ? minH : Math.max(minH, current.height);
-        const x = clicked ? start.x + 30 : current.x;
-        const y = clicked ? start.y - height - 50 : current.y;
+        // A click is what the callout points at: the bubble goes up and to the right of it,
+        // or to whichever side has room.
+        const right = area.x + area.width;
+        const bottom = area.y + area.height;
+        const at = clicked
+          ? keepInside(
+              start.x + 30 + width <= right
+                ? start.x + 30
+                : start.x - width - 30,
+              start.y - height - 50 >= area.y
+                ? start.y - height - 50
+                : start.y + 50,
+              width,
+              height,
+              area,
+            )
+          : { x: current.x, y: current.y };
+        const reach = Math.max(40, height * 0.6);
         const tail = clicked
-          ? { x: start.x - x, y: start.y - y }
-          : { x: width * 0.2, y: height + Math.max(40, height * 0.6) };
-        shape = { ...current, x, y, width, height, tail };
+          ? { x: start.x - at.x, y: start.y - at.y }
+          : {
+              x: width * 0.2,
+              y:
+                at.y + height + reach <= bottom
+                  ? height + reach
+                  : at.y - reach >= area.y
+                    ? -reach
+                    : Math.max(height + 12, bottom - at.y),
+            };
+        shape = { ...current, ...at, width, height, tail };
         break;
       }
       case "block": {
@@ -1525,7 +1753,11 @@ export default function Editor({
         if ("width" in current && (current.width < 3 || current.height < 3))
           shape = null;
     }
-    if (!shape) return;
+    if (!shape) {
+      // Nothing was drawn: a plain click on an object selects it.
+      if (pressed.current) setSelectedIds([pressed.current]);
+      return;
+    }
     if (shape.type === "text" || shape.type === "callout") {
       const before = history.present;
       replaceShapes([...shapes, shape]);
@@ -1552,7 +1784,7 @@ export default function Editor({
   };
 
   const dragStart = useRef<Map<string, { x: number; y: number }> | null>(null);
-  const onShapeDragMove = (id: string, node: Konva.Node) => {
+  const onShapeDragMove = (id: string, node: Konva.Node, evt: MouseEvent) => {
     const group = selectedIds.includes(id) ? selectedIds : [id];
     if (!dragStart.current) {
       setMoving(true);
@@ -1564,8 +1796,37 @@ export default function Editor({
     }
     const origin = dragStart.current.get(id);
     if (!origin) return;
-    const dx = node.x() - origin.x;
-    const dy = node.y() - origin.y;
+    let dx = node.x() - origin.x;
+    let dy = node.y() - origin.y;
+    // Shift keeps to one direction; the main modifier turns lining up off.
+    if (evt.shiftKey) {
+      if (Math.abs(dx) > Math.abs(dy)) dy = 0;
+      else dx = 0;
+    }
+    const lines: { x: number | null; y: number | null } = { x: null, y: null };
+    if (!modHeld(evt)) {
+      const starts = dragStart.current;
+      const mine = shapes.filter((s) => starts.has(s.id)).map(shapeBounds);
+      const box = mine.reduce(union);
+      const others = shapes
+        .filter((s) => !starts.has(s.id) && s.type !== "pen")
+        .map(shapeBounds);
+      const snap = snapBox(
+        { ...box, x: box.x + dx, y: box.y + dy },
+        [area, ...others],
+        5 / viewRef.current.scale,
+      );
+      if (snap.x && !(evt.shiftKey && !dx)) {
+        dx += snap.x.by;
+        lines.x = snap.x.at;
+      }
+      if (snap.y && !(evt.shiftKey && !dy)) {
+        dy += snap.y.by;
+        lines.y = snap.y.at;
+      }
+    }
+    node.position({ x: origin.x + dx, y: origin.y + dy });
+    if (lines.x !== guides.x || lines.y !== guides.y) setGuides(lines);
     for (const [other, pos] of dragStart.current) {
       if (other === id) continue;
       contentRef.current
@@ -1573,15 +1834,25 @@ export default function Editor({
         ?.position({ x: pos.x + dx, y: pos.y + dy });
     }
   };
-  const onShapeDragEnd = (id: string, node: Konva.Node) => {
+  const onShapeDragEnd = (id: string, node: Konva.Node, evt: MouseEvent) => {
     const starts =
       dragStart.current ?? new Map([[id, { x: node.x(), y: node.y() }]]);
     dragStart.current = null;
     setMoving(false);
+    setGuides({ x: null, y: null });
     const origin = starts.get(id) ?? { x: node.x(), y: node.y() };
     const dx = node.x() - origin.x;
     const dy = node.y() - origin.y;
     if (!dx && !dy) return;
+    if (evt.altKey) {
+      // Alt leaves the original where it was and drops a copy.
+      for (const [each, pos] of starts)
+        contentRef.current?.findOne(`#${each}`)?.position(pos);
+      const copies = copiesOf(shapes, [...starts.keys()], dx, dy, newId);
+      commitShapes([...shapes, ...copies]);
+      setSelectedIds(copies.map((s) => s.id));
+      return;
+    }
     commitShapes(
       shapes.map((s) => {
         const pos = starts.get(s.id);
@@ -1657,7 +1928,11 @@ export default function Editor({
   const dragHandle =
     (
       id: string,
-      patchFor: (local: { x: number; y: number }, s: Shape) => ShapePatch,
+      patchFor: (
+        local: { x: number; y: number },
+        s: Shape,
+        shift: boolean,
+      ) => ShapePatch,
     ) =>
     (e: Konva.KonvaEventObject<DragEvent>) => {
       const present = history.present;
@@ -1673,7 +1948,9 @@ export default function Editor({
       history.replace({
         ...present,
         shapes: present.shapes.map((s) =>
-          s.id === id ? ({ ...s, ...patchFor(local, s) } as Shape) : s,
+          s.id === id
+            ? ({ ...s, ...patchFor(local, s, e.evt.shiftKey) } as Shape)
+            : s,
         ),
       });
     };
@@ -1734,20 +2011,43 @@ export default function Editor({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the document changes
   }, [history.present]);
 
+  // ---- tasks --------------------------------------------------------------------------------
+
+  // After every render, so each task sees the document as the last one left it.
+  useEffect(() => {
+    if (running.current) return;
+    const task = queue.current.shift();
+    if (!task) return;
+    running.current = true;
+    task({ settleCrop, save, savedDoc, baseCanvas, pictureAt })
+      .catch((e) => notify(errorMessage(e)))
+      .finally(() => {
+        running.current = false;
+        if (queue.current.length) setTaskCount((n) => n + 1);
+        else setBusy(false);
+      });
+  });
+
   // ---- keyboard ---------------------------------------------------------------------------
 
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   const onKeyDown = (e: KeyboardEvent) => {
     const target = e.target as HTMLElement;
     if (["TEXTAREA", "INPUT", "SELECT"].includes(target.tagName)) return;
-    const mod = e.ctrlKey || e.metaKey;
+    const mod = modHeld(e);
     const key = e.key.toLowerCase();
     if (mod && key === "z" && !e.shiftKey) undo();
     else if (mod && (key === "y" || (key === "z" && e.shiftKey))) redo();
-    else if (mod && key === "c") void copy();
-    else if (mod && key === "s") void saveNow();
-    else if (mod && key === "v") void paste();
+    else if (mod && key === "c") copy();
+    else if (mod && key === "s") saveNow();
+    else if (mod && key === "v") paste();
     else if (mod && key === "a") setSelectedIds(shapes.map((s) => s.id));
+    else if (mod && key === "d") duplicateSelected();
+    // By position: Shift changes what these two keys type.
+    else if (mod && e.code === "BracketRight")
+      reorderSelected(e.shiftKey ? "front" : "forward");
+    else if (mod && e.code === "BracketLeft")
+      reorderSelected(e.shiftKey ? "back" : "backward");
     else if (mod && (key === "=" || key === "+")) stepZoom(1);
     else if (mod && key === "-") stepZoom(-1);
     else if (mod && key === "0") fitToWindow();
@@ -1764,10 +2064,14 @@ export default function Editor({
       const dx =
         e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
       const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
-      commitShapes(
-        shapes.map((s) =>
-          selectedIds.includes(s.id) ? { ...s, x: s.x + dx, y: s.y + dy } : s,
-        ),
+      history.commitMerged(
+        {
+          ...history.present,
+          shapes: shapes.map((s) =>
+            selectedIds.includes(s.id) ? { ...s, x: s.x + dx, y: s.y + dy } : s,
+          ),
+        },
+        "nudge",
       );
     } else if (e.key === "Escape") {
       if (cropping) leaveCrop(true);
@@ -1799,6 +2103,52 @@ export default function Editor({
       window.removeEventListener("blur", onBlur);
     };
   }, []);
+
+  // ---- cursor and right-click menu ----------------------------------------------------------
+
+  /** Shows the eraser's size at the pointer, without rendering the editor on every move. */
+  const placeBrush = (p: { x: number; y: number } | null) => {
+    brushRef.current?.visible(!!p);
+    if (p) brushRef.current?.position(p);
+    brushRef.current?.getLayer()?.batchDraw();
+  };
+
+  // An object that goes away under the pointer can't put the cursor back itself.
+  useEffect(() => {
+    const el = stageRef.current?.container();
+    if (el) el.style.cursor = "";
+  }, [tool, shapes.length]);
+
+  const onContextMenu = (e: Konva.KonvaEventObject<PointerEvent>) => {
+    e.evt.preventDefault();
+    const id = e.target.findAncestor(".shape")?.id();
+    if (cropping || editingRef.current || (!id && !selectedIds.length)) return;
+    if (id && !selectedIds.includes(id)) setSelectedIds([id]);
+    const box = containerRef.current!.getBoundingClientRect();
+    setMenu({ x: e.evt.clientX - box.left, y: e.evt.clientY - box.top });
+  };
+
+  const pickRatio = (ratio: number | null) => {
+    setCropRatio(ratio);
+    if (ratio && cropDraft) setCropDraft(clampArea(fitRatio(cropDraft, ratio)));
+  };
+  /** Sizes the crop box to typed numbers, from its top-left corner. */
+  const sizeCrop = (size: { width?: number; height?: number }) => {
+    if (!cropDraft) return;
+    let width = size.width ?? cropDraft.width;
+    let height = size.height ?? cropDraft.height;
+    if (cropRatio && size.width) height = width / cropRatio;
+    if (cropRatio && size.height) width = height * cropRatio;
+    const shrink = Math.min(1, extent.width / width, extent.height / height);
+    if (cropRatio) {
+      width *= shrink;
+      height *= shrink;
+    }
+    width = clamp(Math.round(width), 1, extent.width);
+    height = clamp(Math.round(height), 1, extent.height);
+    const at = keepInside(cropDraft.x, cropDraft.y, width, height, extent);
+    setCropDraft({ ...at, width, height });
+  };
 
   // ---- render -------------------------------------------------------------------------------
 
@@ -1862,6 +2212,8 @@ export default function Editor({
           <div
             ref={containerRef}
             className="relative min-h-0 flex-1 overflow-hidden bg-[#f3f4f6] dark:bg-zinc-950"
+            // Objects and handles set their own cursor on the stage inside this.
+            style={{ cursor }}
           >
             {bg && (
               <>
@@ -1881,7 +2233,12 @@ export default function Editor({
                   scaleX={view.scale}
                   scaleY={view.scale}
                   onMouseDown={onStageMouseDown}
-                  style={{ position: "absolute", inset: 0, cursor }}
+                  onMouseMove={
+                    tool === "eraser" ? () => placeBrush(pointer()) : undefined
+                  }
+                  onMouseLeave={() => placeBrush(null)}
+                  onContextMenu={onContextMenu}
+                  style={{ position: "absolute", inset: 0 }}
                 >
                   {/* Border and shadow, under the image; exports add them from the doc. */}
                   <Layer ref={frameLayerRef} listening={false}>
@@ -1916,11 +2273,22 @@ export default function Editor({
                         <ShapeNode
                           shape={shape}
                           background={bg}
-                          selectable={
-                            !pixelTool &&
+                          listening={
                             !spaceHeld &&
-                            shape !== draft &&
-                            !draft
+                            !cropping &&
+                            !draft &&
+                            (!pixelTool || selectedIds.includes(shape.id))
+                          }
+                          // Drawing tools pick up their own kind of object (and what is
+                          // selected) and draw on top of everything else.
+                          grab={
+                            !spaceHeld &&
+                            !cropping &&
+                            !draft &&
+                            (tool === "move" ||
+                              tool === "favorites" ||
+                              selectedIds.includes(shape.id) ||
+                              (!pixelTool && sameFamily(tool, toolOf(shape))))
                           }
                           editing={shape.id === editing?.id}
                           onSelect={selectShape}
@@ -1949,6 +2317,33 @@ export default function Editor({
                         viewRef={viewRef}
                         onChange={setCropDraft}
                         onDone={(a) => setCropDraft(clampArea(a))}
+                      />
+                    )}
+                    {[guides.x, guides.y].map(
+                      (at, i) =>
+                        at !== null && (
+                          <Line
+                            key={i}
+                            points={
+                              i === 0
+                                ? [at, area.y, at, area.y + area.height]
+                                : [area.x, at, area.x + area.width, at]
+                            }
+                            stroke="#ff2d9b"
+                            strokeWidth={hs}
+                            listening={false}
+                          />
+                        ),
+                    )}
+                    {tool === "eraser" && (
+                      <Circle
+                        ref={brushRef}
+                        visible={false}
+                        radius={styles.eraser.width / 2}
+                        stroke="#111"
+                        strokeWidth={hs}
+                        fill="rgba(255,255,255,0.25)"
+                        listening={false}
                       />
                     )}
                     {overlay && (
@@ -1995,7 +2390,17 @@ export default function Editor({
                       ref={cropTrRef}
                       rotateEnabled={false}
                       flipEnabled={false}
-                      keepRatio={false}
+                      keepRatio={cropRatio !== null}
+                      enabledAnchors={
+                        cropRatio === null
+                          ? undefined
+                          : [
+                              "top-left",
+                              "top-right",
+                              "bottom-left",
+                              "bottom-right",
+                            ]
+                      }
                       borderEnabled={false}
                       anchorSize={10}
                       anchorCornerRadius={0}
@@ -2013,6 +2418,11 @@ export default function Editor({
                           box.y + box.height,
                         );
                         if (right - left < 8 || bottom - top < 8) return oldBox;
+                        // Trimming one side at the edge would change the proportion.
+                        const trimmed =
+                          Math.abs(right - left - box.width) > 0.5 ||
+                          Math.abs(bottom - top - box.height) > 0.5;
+                        if (cropRatio !== null && trimmed) return oldBox;
                         return {
                           x: left,
                           y: top,
@@ -2053,9 +2463,58 @@ export default function Editor({
                 viewport={viewport}
                 width={Math.round(shown.width)}
                 height={Math.round(shown.height)}
-                onReset={() => setCropDraft(full)}
+                ratio={cropRatio}
+                original={full.width / full.height}
+                onRatio={pickRatio}
+                onSize={sizeCrop}
+                onReset={() => {
+                  setCropRatio(null);
+                  setCropDraft(full);
+                }}
                 onCancel={() => leaveCrop(true)}
                 onApply={() => leaveCrop()}
+              />
+            )}
+
+            {menu && (
+              <ObjectMenu
+                at={menu}
+                viewport={viewport}
+                onClose={() => setMenu(null)}
+                items={[
+                  {
+                    label: "Duplicate",
+                    keys: keyLabel("Ctrl+D"),
+                    run: duplicateSelected,
+                  },
+                  {
+                    label: "Bring to front",
+                    keys: keyLabel("Ctrl+Shift+]"),
+                    run: () => reorderSelected("front"),
+                    divided: true,
+                  },
+                  {
+                    label: "Bring forward",
+                    keys: keyLabel("Ctrl+]"),
+                    run: () => reorderSelected("forward"),
+                  },
+                  {
+                    label: "Send backward",
+                    keys: keyLabel("Ctrl+["),
+                    run: () => reorderSelected("backward"),
+                  },
+                  {
+                    label: "Send to back",
+                    keys: keyLabel("Ctrl+Shift+["),
+                    run: () => reorderSelected("back"),
+                  },
+                  {
+                    label: "Delete",
+                    keys: isMac ? "⌫" : "Del",
+                    run: removeSelected,
+                    divided: true,
+                  },
+                ]}
               />
             )}
 
@@ -2113,6 +2572,8 @@ export default function Editor({
               stepReset.current[styles.step.sequence] = 1;
               notify("The next step starts again at the beginning");
             }}
+            stepNumber={single?.type === "step" ? single.n : undefined}
+            onStepNumber={setStepNumber}
           />
         )}
       </div>
@@ -2153,6 +2614,16 @@ export default function Editor({
             {Math.round(shown.width)} x {Math.round(shown.height)}px
           </span>
           {dirty && <span className="text-zinc-400">· Unsaved changes</span>}
+          {edited && (
+            <button
+              type="button"
+              title="Remove every edit and go back to the capture as it was taken"
+              onClick={restoreOriginal}
+              className="rounded px-2 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            >
+              Restore original
+            </button>
+          )}
         </div>
         <PanelButton
           title="Show or hide the border, shadow and torn edge effects"
@@ -2216,7 +2687,11 @@ function ObjectHandles({
   hs: number;
   dragHandle: (
     id: string,
-    patchFor: (local: { x: number; y: number }, s: Shape) => ShapePatch,
+    patchFor: (
+      local: { x: number; y: number },
+      s: Shape,
+      shift: boolean,
+    ) => ShapePatch,
   ) => (e: Konva.KonvaEventObject<DragEvent>) => void;
   endHandle: () => void;
 }) {
@@ -2294,17 +2769,23 @@ function ObjectHandles({
           {dot(
             "start",
             at(x0, y0),
-            dragHandle(shape.id, (p, s) => {
-              const l = s as LineShape;
-              return { points: [p.x, p.y, l.points[2], l.points[3]] };
+            dragHandle(shape.id, (p, s, shift) => {
+              const [, , x, y] = (s as LineShape).points;
+              const [dx, dy] = shift
+                ? snap45(p.x - x, p.y - y)
+                : [p.x - x, p.y - y];
+              return { points: [x + dx, y + dy, x, y] };
             }),
           )}
           {dot(
             "end",
             at(x1, y1),
-            dragHandle(shape.id, (p, s) => {
-              const l = s as LineShape;
-              return { points: [l.points[0], l.points[1], p.x, p.y] };
+            dragHandle(shape.id, (p, s, shift) => {
+              const [x, y] = (s as LineShape).points;
+              const [dx, dy] = shift
+                ? snap45(p.x - x, p.y - y)
+                : [p.x - x, p.y - y];
+              return { points: [x, y, x + dx, y + dy] };
             }),
           )}
           {mid &&
@@ -2520,6 +3001,10 @@ function CropBar({
   viewport,
   width,
   height,
+  ratio,
+  original,
+  onRatio,
+  onSize,
   onReset,
   onCancel,
   onApply,
@@ -2528,11 +3013,16 @@ function CropBar({
   viewport: { width: number; height: number };
   width: number;
   height: number;
+  ratio: number | null;
+  /** The whole image's proportion. */
+  original: number;
+  onRatio: (ratio: number | null) => void;
+  onSize: (size: { width?: number; height?: number }) => void;
   onReset: () => void;
   onCancel: () => void;
   onApply: () => void;
 }) {
-  const barWidth = 290;
+  const barWidth = 440;
   const left = clamp(
     box.left + box.width / 2 - barWidth / 2,
     8,
@@ -2548,8 +3038,39 @@ function CropBar({
       className="absolute flex items-center gap-1 rounded-md border border-zinc-300 bg-white p-1 text-sm text-zinc-800 shadow-lg dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100"
       style={{ left, top, width: barWidth }}
     >
-      <span className="flex-1 px-2 text-xs text-zinc-500 tabular-nums">
-        {width} × {height}
+      <SizeInput
+        label="Width"
+        value={width}
+        onCommit={(v) => onSize({ width: v })}
+      />
+      <span className="text-xs text-zinc-500">×</span>
+      <SizeInput
+        label="Height"
+        value={height}
+        onCommit={(v) => onSize({ height: v })}
+      />
+      <span className="flex-1 px-1">
+        <Dropdown
+          className="h-7 w-[92px]"
+          value={ratio ?? 0}
+          onChange={(v) => onRatio(v || null)}
+          options={[
+            { value: 0, label: "Free" },
+            { value: original, label: "Original" },
+            ...(
+              [
+                [1, 1],
+                [4, 3],
+                [3, 2],
+                [16, 9],
+                [9, 16],
+              ] as const
+            )
+              // The image may already have one of these proportions.
+              .filter(([w, h]) => w / h !== original)
+              .map(([w, h]) => ({ value: w / h, label: `${w}:${h}` })),
+          ]}
+        />
       </span>
       <button
         type="button"
@@ -2575,6 +3096,130 @@ function CropBar({
       >
         Crop
       </button>
+    </div>
+  );
+}
+
+/** A number box that applies on Enter or when left. */
+function SizeInput({
+  label,
+  value,
+  onCommit,
+}: {
+  label: string;
+  value: number;
+  onCommit: (value: number) => void;
+}) {
+  const [typed, setTyped] = useState<string | null>(null);
+  const dropped = useRef(false);
+  const commit = () => {
+    const n = Math.round(Number(typed));
+    if (!dropped.current && typed?.trim() && n >= 1) onCommit(n);
+    dropped.current = false;
+    setTyped(null);
+  };
+  return (
+    <input
+      aria-label={label}
+      title={label}
+      inputMode="numeric"
+      value={typed ?? String(value)}
+      onChange={(e) => setTyped(e.target.value)}
+      onFocus={(e) => e.target.select()}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        // Leaving the box applies it, and gives the keys back to the editor.
+        if (e.key !== "Enter" && e.key !== "Escape") return;
+        dropped.current = e.key === "Escape";
+        e.currentTarget.blur();
+      }}
+      className="h-7 w-14 rounded border border-zinc-300 bg-white px-1 text-center text-xs tabular-nums dark:border-zinc-600 dark:bg-zinc-900"
+    />
+  );
+}
+
+interface MenuEntry {
+  label: string;
+  keys: string;
+  run: () => void;
+  /** A line above it. */
+  divided?: boolean;
+}
+
+/** The right-click menu for the selected objects. */
+function ObjectMenu({
+  at,
+  viewport,
+  items,
+  onClose,
+}: {
+  at: { x: number; y: number };
+  viewport: { width: number; height: number };
+  items: MenuEntry[];
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+  });
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) close.current();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") e.stopPropagation();
+      close.current();
+    };
+    const onBlur = () => close.current();
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("wheel", onBlur, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("wheel", onBlur, true);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
+  const width = 210;
+  const height = items.length * 30 + 28;
+  return (
+    <div
+      ref={ref}
+      role="menu"
+      className="absolute z-20 cursor-default rounded-md border border-zinc-300 bg-white p-1 text-[13px] text-zinc-800 shadow-lg dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100"
+      style={{
+        width,
+        left: Math.max(4, Math.min(at.x, viewport.width - width - 4)),
+        top: Math.max(4, Math.min(at.y, viewport.height - height - 4)),
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {items.map((item) => (
+        <div
+          key={item.label}
+          className={
+            item.divided
+              ? "mt-1 border-t border-zinc-200 pt-1 dark:border-zinc-700"
+              : ""
+          }
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onClose();
+              item.run();
+            }}
+            className="flex h-7 w-full items-center rounded px-2.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-700"
+          >
+            <span className="flex-1">{item.label}</span>
+            <span className="text-[11px] text-zinc-400">{item.keys}</span>
+          </button>
+        </div>
+      ))}
     </div>
   );
 }
@@ -2663,7 +3308,7 @@ function CropBox({
         }}
         onMouseLeave={(e) => {
           const c = e.target.getStage()?.container();
-          if (c) c.style.cursor = "crosshair";
+          if (c) c.style.cursor = "";
         }}
         onDragMove={(e) => onChange(fromNode(e.target))}
         onDragEnd={(e) => onDone(fromNode(e.target))}
@@ -2711,7 +3356,7 @@ function TextEditor({
       onBlur={onDone}
       onKeyDown={(e) => {
         e.stopPropagation();
-        if (e.key === "Escape" || (e.key === "Enter" && e.ctrlKey)) {
+        if (e.key === "Escape" || (e.key === "Enter" && modHeld(e))) {
           e.preventDefault();
           onDone();
         }

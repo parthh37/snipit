@@ -114,6 +114,7 @@ export interface MagnifyStyle {
 export interface SpotlightStyle {
   /** How dark the rest of the image gets, in percent. */
   dim: number;
+  ellipse: boolean;
 }
 
 export interface SimplifyStyle {
@@ -272,7 +273,7 @@ export const DEFAULT_STYLES: Styles = {
   highlighter: { color: "#ffe100", opacity: 0.5 },
   blur: { mode: "blur", ellipse: false, intensity: 25, color: "#111111" },
   magnify: { lens: "oval", scale: 200, outline: "#4b5563", strokeWidth: 3 },
-  spotlight: { dim: 55 },
+  spotlight: { dim: 55, ellipse: false },
   simplify: { radius: 4, opacity: 1, color: null },
   stamp: { glyph: "✅", opacity: 1, shadow: null },
   fill: { color: "#e5191c", tolerance: 15, opacity: 1 },

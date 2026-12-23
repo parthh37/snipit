@@ -1,5 +1,6 @@
 /** Pure drawing maths for the editor's objects: no Konva or React here. */
 import type {
+  Area,
   BoxKind,
   CalloutShape,
   Cap,
@@ -633,4 +634,142 @@ export function shapeBounds(shape: Shape): {
     width: out.x1 - out.x0,
     height: out.y1 - out.y0,
   };
+}
+
+/** Drops points that stray less than `tolerance` from the line through their neighbours. */
+export function simplifyPoints(points: number[], tolerance: number): number[] {
+  const n = points.length / 2;
+  if (n < 3) return points;
+  const keep = new Uint8Array(n);
+  keep[0] = keep[n - 1] = 1;
+  const stack: [number, number][] = [[0, n - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop()!;
+    const ax = points[a * 2];
+    const ay = points[a * 2 + 1];
+    const dx = points[b * 2] - ax;
+    const dy = points[b * 2 + 1] - ay;
+    const len2 = dx * dx + dy * dy;
+    let far = -1;
+    let most = tolerance;
+    for (let i = a + 1; i < b; i++) {
+      const px = points[i * 2] - ax;
+      const py = points[i * 2 + 1] - ay;
+      const t = len2 ? clampNum((px * dx + py * dy) / len2, 0, 1) : 0;
+      const d = Math.hypot(px - t * dx, py - t * dy);
+      if (d > most) {
+        most = d;
+        far = i;
+      }
+    }
+    if (far < 0) continue;
+    keep[far] = 1;
+    stack.push([a, far], [far, b]);
+  }
+  return points.filter((_, i) => keep[i >> 1]);
+}
+
+/** Evens out hand jitter by averaging each point with its neighbours; the ends stay put. */
+export function steadyPoints(points: number[], passes = 2): number[] {
+  let from = points;
+  for (let pass = 0; pass < passes; pass++) {
+    const to = [...from];
+    for (let i = 2; i < from.length - 2; i++)
+      to[i] = (from[i - 2] + 2 * from[i] + from[i + 2]) / 4;
+    from = to;
+  }
+  return from;
+}
+
+/** The largest area of proportion `ratio` (width / height) that fits in `area`, centred. */
+export function fitRatio(area: Area, ratio: number): Area {
+  const width = Math.min(area.width, area.height * ratio);
+  const height = width / ratio;
+  return {
+    x: area.x + (area.width - width) / 2,
+    y: area.y + (area.height - height) / 2,
+    width,
+    height,
+  };
+}
+
+/** Where a box of this size goes so that it stays inside `area`, as near as possible to (x, y). */
+export function keepInside(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  area: Area,
+): Pt {
+  return {
+    x: Math.max(area.x, Math.min(x, area.x + area.width - width)),
+    y: Math.max(area.y, Math.min(y, area.y + area.height - height)),
+  };
+}
+
+/** How far to nudge a dragged box so an edge or its middle lines up with another's. */
+export function snapBox(box: Area, others: Area[], within: number) {
+  const axis = (start: number, size: number, starts: [number, number][]) => {
+    let best: { by: number; at: number } | null = null;
+    for (const [s, length] of starts)
+      for (const target of [s, s + length / 2, s + length])
+        for (const own of [start, start + size / 2, start + size]) {
+          const by = target - own;
+          if (
+            Math.abs(by) <= within &&
+            (!best || Math.abs(by) < Math.abs(best.by))
+          )
+            best = { by, at: target };
+        }
+    return best;
+  };
+  return {
+    x: axis(
+      box.x,
+      box.width,
+      others.map((o) => [o.x, o.width]),
+    ),
+    y: axis(
+      box.y,
+      box.height,
+      others.map((o) => [o.y, o.height]),
+    ),
+  };
+}
+
+export const contains = (a: Area, p: Pt) =>
+  p.x >= a.x && p.x < a.x + a.width && p.y >= a.y && p.y < a.y + a.height;
+
+export const overlaps = (a: Area, b: Area) =>
+  a.x < b.x + b.width &&
+  b.x < a.x + a.width &&
+  a.y < b.y + b.height &&
+  b.y < a.y + a.height;
+
+/** Whether a round brush of this radius, drawn through `points`, reaches the box. */
+export function strokeTouches(points: number[], radius: number, box: Area) {
+  const grown = {
+    x: box.x - radius,
+    y: box.y - radius,
+    width: box.width + 2 * radius,
+    height: box.height + 2 * radius,
+  };
+  for (let i = 0; i + 1 < points.length; i += 2) {
+    const from = { x: points[i], y: points[i + 1] };
+    if (contains(grown, from)) return true;
+    if (i + 3 >= points.length) break;
+    // A fast stroke can cross the box between two points.
+    const dx = points[i + 2] - from.x;
+    const dy = points[i + 3] - from.y;
+    const steps = Math.ceil(Math.hypot(dx, dy) / 4);
+    for (let n = 1; n < steps; n++)
+      if (
+        contains(grown, {
+          x: from.x + (dx * n) / steps,
+          y: from.y + (dy * n) / steps,
+        })
+      )
+        return true;
+  }
+  return false;
 }
