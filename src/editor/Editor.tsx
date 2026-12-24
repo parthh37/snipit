@@ -89,6 +89,7 @@ import {
   type TextShape,
   type Tool,
   TEXT_LINE_HEIGHT,
+  fontStack,
 } from "./types";
 import { useHistory } from "./useHistory";
 import { encodeSnip, type SnipProject } from "./snipFile";
@@ -3370,7 +3371,7 @@ function TextEditor({
           top: view.y + (shape.y + shape.padding + offset) * s,
           width: (shape.width - shape.padding * 2) * s,
           height: Math.max(textH, shape.fontSize * TEXT_LINE_HEIGHT) * s,
-          fontFamily: shape.font,
+          fontFamily: fontStack(shape.font),
           fontSize: shape.fontSize * s,
           fontWeight: shape.bold ? 700 : 400,
           fontStyle: shape.italic ? "italic" : "normal",

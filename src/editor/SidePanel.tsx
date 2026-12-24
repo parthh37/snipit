@@ -62,7 +62,7 @@ import {
   dashArray,
   stepPointer,
 } from "./geometry";
-import { FONTS, stepLabel, type Tool } from "./types";
+import { FONTS, fontLabel, fontStack, stepLabel, type Tool } from "./types";
 import { MOD_KEY, isMac } from "../lib/platform";
 import { EMOJI_FONT } from "./types";
 
@@ -361,7 +361,7 @@ export function StylePreview({
           y="34"
           textAnchor="middle"
           fontSize={Math.min(30, 12 + s.fontSize / 3)}
-          fontFamily={s.font}
+          fontFamily={fontStack(s.font)}
           fontWeight={s.bold ? 700 : 400}
           fill={s.textColor}
           stroke={s.outline ?? "none"}
@@ -1796,7 +1796,9 @@ function FontRows<T extends TextToolStyle | CalloutStyle>({
           onChange={(font) => set({ font } as Partial<T>)}
           options={FONTS.map((f) => ({
             value: f,
-            label: <span style={{ fontFamily: f }}>{f}</span>,
+            label: (
+              <span style={{ fontFamily: fontStack(f) }}>{fontLabel(f)}</span>
+            ),
           }))}
         />
         {"body" in s && (

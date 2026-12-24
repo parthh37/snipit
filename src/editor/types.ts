@@ -3,6 +3,7 @@
  * twenty tools (plus Spotlight), and per tool the properties Snagit's side panel offers.
  */
 
+import { isMac } from "../lib/platform";
 import type { Effects } from "./effects";
 
 export type Tool =
@@ -309,26 +310,50 @@ export interface DocState {
   effects: Effects;
 }
 
-export const FONT_FAMILY =
-  '"Segoe UI Variable", "Segoe UI", system-ui, sans-serif';
 export const EMOJI_FONT = '"Segoe UI Emoji", "Apple Color Emoji", sans-serif';
 export const TEXT_LINE_HEIGHT = 1.2;
 
-export const FONTS = [
-  "Segoe UI",
-  "Arial",
-  "Calibri",
-  "Cambria",
-  "Comic Sans MS",
-  "Consolas",
-  "Courier New",
-  "Georgia",
-  "Impact",
-  "Tahoma",
-  "Times New Roman",
-  "Trebuchet MS",
-  "Verdana",
-];
+/** The default. A Mac has no Segoe UI, so there it stands for the system font. */
+const DEFAULT_FONT = "Segoe UI";
+
+/** Fonts that come with the system. Another font in a `.snip` still shows if installed. */
+export const FONTS = isMac
+  ? [
+      DEFAULT_FONT,
+      "Arial",
+      "Avenir Next",
+      "Comic Sans MS",
+      "Courier New",
+      "Georgia",
+      "Helvetica Neue",
+      "Impact",
+      "Menlo",
+      "Tahoma",
+      "Times New Roman",
+      "Trebuchet MS",
+      "Verdana",
+    ]
+  : [
+      DEFAULT_FONT,
+      "Arial",
+      "Calibri",
+      "Cambria",
+      "Comic Sans MS",
+      "Consolas",
+      "Courier New",
+      "Georgia",
+      "Impact",
+      "Tahoma",
+      "Times New Roman",
+      "Trebuchet MS",
+      "Verdana",
+    ];
+
+export const fontLabel = (font: string) =>
+  isMac && font === DEFAULT_FONT ? "System font" : font;
+
+/** The CSS font list for a font that may be missing here (a `.snip` from another computer). */
+export const fontStack = (font: string) => `"${font}", system-ui, sans-serif`;
 
 /** Readable text colour on top of `fill`. */
 export function contrastText(fill: string | null) {

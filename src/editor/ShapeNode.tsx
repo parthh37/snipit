@@ -28,6 +28,7 @@ import {
 } from "./geometry";
 import {
   TEXT_LINE_HEIGHT,
+  fontStack,
   stepLabel,
   type BlurShape,
   type BoxShape,
@@ -85,7 +86,7 @@ export function measureText(
     text: t.text || " ",
     width: Math.max(10, width),
     fontSize: t.fontSize,
-    fontFamily: t.font,
+    fontFamily: fontStack(t.font),
     fontStyle: fontStyle(t),
     lineHeight: TEXT_LINE_HEIGHT,
     padding: t.padding,
@@ -529,7 +530,7 @@ function TextBody({ shape }: { shape: TextShape }) {
         width={shape.width}
         height={shape.height}
         padding={shape.padding}
-        fontFamily={shape.font}
+        fontFamily={fontStack(shape.font)}
         fontSize={shape.fontSize}
         fontStyle={fontStyle(shape)}
         textDecoration={shape.underline ? "underline" : ""}
@@ -617,7 +618,7 @@ function CalloutBody({
         height={shape.height}
         padding={shape.padding}
         visible={!editing}
-        fontFamily={shape.font}
+        fontFamily={fontStack(shape.font)}
         fontSize={shape.fontSize}
         fontStyle={fontStyle(shape)}
         textDecoration={shape.underline ? "underline" : ""}
@@ -684,7 +685,7 @@ function StepBody({ shape }: { shape: StepShape }) {
           shape.size * (label.length > 2 ? 0.4 : label.length > 1 ? 0.48 : 0.58)
         }
         fontStyle="bold"
-        fontFamily='"Segoe UI", Arial, sans-serif'
+        fontFamily={fontStack("Segoe UI")}
         listening={false}
       />
     </>
