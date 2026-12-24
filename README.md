@@ -6,6 +6,8 @@
 
 ## Install
 
+### Windows
+
 **[Download Snipit-Setup.exe](https://github.com/parthh37/snipit/releases/latest/download/Snipit-Setup.exe)**
 (Windows 10/11, 64-bit) and run it. It installs for your user only (no admin prompt), sets
 up WebView2 if it's missing and adds a Start menu shortcut. Snipit updates itself from then
@@ -17,6 +19,31 @@ on. To install for everyone on a PC or deploy with IT tools, use
 > Windows may show "Windows protected your PC" because the installer isn't code-signed
 > yet — click **More info → Run anyway**.
 
+### macOS
+
+**[Download Snipit.dmg](https://github.com/parthh37/snipit/releases/latest/download/Snipit.dmg)**
+(macOS 13.3 or later, Apple silicon and Intel), open it and drag Snipit into **Applications**.
+
+The app isn't notarised by Apple yet, so macOS refuses to open it the first time:
+
+1. Open Snipit from Applications and dismiss the warning.
+2. Go to **System Settings → Privacy & Security**, scroll down to the message about Snipit and
+   click **Open Anyway**.
+
+Then give it the permissions it needs, also under **Privacy & Security**. Snipit tells you when
+one is missing and opens the right page for you:
+
+- **Screen & System Audio Recording** (called **Screen Recording** before macOS 15), for every
+  capture. Restart Snipit after switching it on.
+- **Accessibility**, only for scrolling captures, which turn the mouse wheel in other apps.
+
+From macOS 15 on, macOS also asks now and then whether Snipit may "bypass the system private
+window picker". That is its reminder that Snipit can see the screen; click **Allow**.
+
+> Because of the missing Apple certificate, macOS may treat an updated Snipit as a new app and
+> ask for these permissions again. If it still can't capture although the switch is on, remove
+> Snipit from the list with **−** and add it again.
+
 ## Planned features
 
 - **Capture** — region, window, full screen, delayed, scrolling and text (OCR) capture with a global hotkey
@@ -27,11 +54,13 @@ on. To install for everyone on a PC or deploy with IT tools, use
 
 ## Using Snipit
 
-Snipit starts with Windows (in release builds) and waits in the system tray. Windows 11 may
-tuck a new tray icon under the **^** arrow; drag it onto the taskbar to keep it in view.
+Snipit starts when you sign in (in release builds) and waits in the system tray, or in the menu
+bar on a Mac. Windows 11 may tuck a new tray icon under the **^** arrow; drag it onto the
+taskbar to keep it in view.
 
 The tray icon shows that Snipit is running (it turns grey while shortcuts are paused) and its
-tooltip names the capture key. Left-click opens Snipit; right-click has quick actions:
+tooltip names the capture key. Left-click opens Snipit; right-click (any click on a Mac) has
+quick actions:
 capture a region, window or full screen, annotate the clipboard image, open one of your recent
 captures or the captures folder, show or hide the capture widget, pause shortcuts, switch
 launch at login on or off, open Settings, check for updates and quit.
@@ -47,8 +76,12 @@ launch at login on or off, open Settings, check for updates and quit.
 | From other tools              | `snipit --capture`, `--capture-fullscreen`, `--capture-scrolling` or `--capture-repeat`                                                                                       |
 | Capture widget                | Point at the tab on the edge of the screen, pick a capture                                                                                                                    |
 
-All shortcuts can be changed in **Settings**. Every capture is saved as a PNG in
-`Pictures\Snipit` (or a folder you pick in Settings, named by a template such as
+On a Mac the shortcuts are `⌥⇧⌘4` for a region or window, `⌥⇧⌘3` for the full screen and
+`⌥⇧⌘5` for scrolling: the system's own screenshot keys plus `⌥`. From other tools, run
+`open -n -a Snipit --args --capture`.
+
+All shortcuts can be changed in **Settings**. Every capture is saved as a PNG in the `Snipit`
+folder in your Pictures (or a folder you pick in Settings, named by a template such as
 `{app}_{date}_{time}`) and listed in the **Gallery**. The gallery groups snips by day, and you
 can tag them and search by name, tag, program or window title. Settings also picks:
 
@@ -84,8 +117,8 @@ the annotated image on the clipboard and saves it.
 
 ## Tech stack
 
-[Tauri 2](https://tauri.app) (Rust core) + React + TypeScript + Konva.js. Windows first,
-macOS/Linux later.
+[Tauri 2](https://tauri.app) (Rust core) + React + TypeScript + Konva.js, for Windows and
+macOS.
 
 ## Development
 
