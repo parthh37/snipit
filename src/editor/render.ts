@@ -1,14 +1,15 @@
 /** Turning editor canvases into files, shared by the editor and by presets that skip it. */
 import { api } from "../lib/api";
 import { applyEffects, type Effects } from "./effects";
-import { canvasPngBuffer, loadImage } from "./pixelOps";
+import { encodePng } from "./encodePng";
+import { loadImage } from "./pixelOps";
 import { encodeSnip } from "./snipFile";
 
 /** Longest side of the preview stored in a `.snip`. */
 const THUMBNAIL_SIZE = 400;
 
 export const canvasPng = (canvas: HTMLCanvasElement) =>
-  canvasPngBuffer(canvas).then((b) => new Uint8Array(b));
+  encodePng(canvas).then((b) => new Uint8Array(b));
 
 export function thumbnailOf(canvas: HTMLCanvasElement) {
   const scale = Math.min(

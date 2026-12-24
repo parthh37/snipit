@@ -29,7 +29,6 @@ import { EffectsIcon, GearIcon, RecentIcon, ZoomIcon } from "./icons";
 import { Dropdown } from "./controls";
 import {
   canvasOf,
-  canvasPngBuffer,
   colorMask,
   cutOut,
   dominantColor,
@@ -53,6 +52,7 @@ import {
   strokeTouches,
 } from "./geometry";
 import { brightness, drawImageShape } from "./canvasOps";
+import { encodePng } from "./encodePng";
 import {
   copiesOf,
   cutCrop,
@@ -666,6 +666,8 @@ export default function Editor({
   const run = (task: Task) => {
     queue.current.push(task);
     setBusy(true);
+    // `busy` may not change, but the effect that starts tasks needs a render.
+    setTaskCount((n) => n + 1);
   };
 
   // ---- crop ---------------------------------------------------------------------------------
@@ -1051,7 +1053,7 @@ export default function Editor({
   ) => {
     const piece = liftMask(canvas, mask, bbox, fill);
     const nextBase = toBase(canvas);
-    const png = canvasPngBuffer(piece);
+    const png = encodePng(piece);
     png.catch(() => {}); // Saving waits for it and reports the error.
     const shape: Shape = {
       id: newId(),

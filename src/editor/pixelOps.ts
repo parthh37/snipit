@@ -3,6 +3,7 @@
  * Cut Out). Each works on a canvas copy; the editor turns the result into a new `BaseImage`
  * so the edit can be undone.
  */
+import { encodePng } from "./encodePng";
 import type { Area, BaseImage } from "./types";
 
 export type FillMode = "transparent" | "auto";
@@ -39,20 +40,12 @@ export function loadImage(png: ArrayBuffer) {
   });
 }
 
-export async function canvasPngBuffer(canvas: HTMLCanvasElement) {
-  const blob = await new Promise<Blob | null>((r) =>
-    canvas.toBlob(r, "image/png"),
-  );
-  if (!blob) throw new Error("Export failed");
-  return blob.arrayBuffer();
-}
-
 /**
  * The finished canvas as the document's picture. It shows at once; compressing it goes on in
  * the background, and then the compressed image takes over so that undo steps stay small.
  */
 export function toBase(canvas: HTMLCanvasElement): BaseImage {
-  const png = canvasPngBuffer(canvas);
+  const png = encodePng(canvas);
   const base: BaseImage = {
     png,
     image: canvas,
