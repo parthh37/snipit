@@ -1,4 +1,5 @@
 import type { OverlayInfo, Point, Rect } from "../../lib/capture";
+import { isMac } from "../../lib/platform";
 import { clamp, contains, rectFromPoints, squareFrom } from "./geometry";
 
 export const ACCENT = "#6c6cff";
@@ -134,7 +135,7 @@ export class OverlayController {
   }
 
   pointerDown = (e: PointerEvent) => {
-    if (e.button === 2) {
+    if (e.button === 2 || (isMac && e.ctrlKey)) {
       this.callbacks.cancel();
       return;
     }
@@ -149,9 +150,9 @@ export class OverlayController {
   };
 
   /** The pointer went to another monitor's overlay, which draws its own crosshair. */
-  pointerLeave = (e: PointerEvent) => {
+  pointerLeave = (e?: PointerEvent) => {
     // Moving onto the overlay's own buttons is not leaving the monitor.
-    if (this.selecting || e.relatedTarget) return;
+    if (this.selecting || e?.relatedTarget) return;
     this.cursor = null;
     this.moveCrosshair();
     this.update();
@@ -201,7 +202,7 @@ export class OverlayController {
       if (!this.selecting) this.callbacks.finish(this.monitor);
     } else if (key === "m" || key === "M") {
       this.toggleMagnifier();
-    } else if (key === "F1") {
+    } else if (key === "F1" || key === "?") {
       e.preventDefault();
       this.toggleHelp();
     }
@@ -500,7 +501,7 @@ export class OverlayController {
     ctx.roundRect(8 * s, size + 12 * s, 16 * s, 16 * s, 4 * s);
     ctx.fill();
     ctx.fillStyle = "#fff";
-    ctx.font = `${11 * s}px "Cascadia Mono", Consolas, monospace`;
+    ctx.font = `${11 * s}px "Cascadia Mono", Consolas, ui-monospace, monospace`;
     ctx.textBaseline = "middle";
     const sel = this.selection;
     ctx.fillText(

@@ -9,12 +9,43 @@ import {
   finishCapture,
   getOverlayFrame,
   getOverlayInfo,
+  showOverlay,
   type OverlayInfo,
 } from "../../lib/capture";
+import { isMac } from "../../lib/platform";
 import { ACCENT, OverlayController, type OverlayUiState } from "./controller";
 
 /** How the frame looks outside the selection: mostly grey and darker. */
-const WASHED_OUT = "grayscale(0.85) brightness(0.5)";
+const GREY = 0.85;
+const BRIGHTNESS = 0.5;
+
+/** The key shown for the help; on a Mac the function keys need Fn, but both work everywhere. */
+const HELP_KEY = isMac ? "?" : "F1";
+
+function drawWashedOut(
+  ctx: CanvasRenderingContext2D,
+  image: HTMLCanvasElement,
+) {
+  if ("filter" in ctx) {
+    ctx.filter = `grayscale(${GREY}) brightness(${BRIGHTNESS})`;
+    ctx.drawImage(image, 0, 0);
+    return;
+  }
+  // Safari's engine has no canvas filters. Taking the saturation of grey, then laying black
+  // over it, comes to the same.
+  const { width, height } = image;
+  const c = ctx as CanvasRenderingContext2D;
+  c.drawImage(image, 0, 0);
+  c.globalCompositeOperation = "saturation";
+  c.globalAlpha = GREY;
+  c.fillStyle = "#808080";
+  c.fillRect(0, 0, width, height);
+  c.globalCompositeOperation = "source-over";
+  c.globalAlpha = 1 - BRIGHTNESS;
+  c.fillStyle = "#000";
+  c.fillRect(0, 0, width, height);
+  c.globalAlpha = 1;
+}
 
 const IDLE: OverlayUiState = {
   active: false,
@@ -52,6 +83,11 @@ export default function Overlay() {
       keyDown: (e: KeyboardEvent) => controller?.keyDown(e),
       keyUp: (e: KeyboardEvent) => controller?.keyUp(e),
       menu: (e: MouseEvent) => e.preventDefault(),
+      // On a Mac the focus follows the pointer from overlay to overlay (see `overlays.rs`),
+      // and without it an overlay never hears the pointer leave.
+      blur: () => {
+        if (isMac) controller?.pointerLeave();
+      },
     };
 
     const run = async (info: OverlayInfo) => {
@@ -72,9 +108,7 @@ export default function Overlay() {
       const frame = frameRef.current!;
       frame.width = info.width;
       frame.height = info.height;
-      const ctx = frame.getContext("2d")!;
-      ctx.filter = WASHED_OUT;
-      ctx.drawImage(color, 0, 0);
+      drawWashedOut(frame.getContext("2d")!, color);
 
       const win = getCurrentWindow();
       controller = new OverlayController(
@@ -94,9 +128,8 @@ export default function Overlay() {
       );
       controllerRef.current = controller;
 
-      await win.show();
       // Only the monitor with the cursor takes focus, so Esc reaches the right overlay.
-      if (info.cursor) await win.setFocus();
+      await showOverlay(info.cursor !== null);
     };
 
     /** Starts once this window belongs to a capture; until then it stays hidden. */
@@ -124,6 +157,7 @@ export default function Overlay() {
     canvas.addEventListener("contextmenu", forward.menu);
     window.addEventListener("keydown", forward.keyDown);
     window.addEventListener("keyup", forward.keyUp);
+    window.addEventListener("blur", forward.blur);
     return () => {
       disposed = true;
       void unlisten.then((off) => off());
@@ -135,6 +169,7 @@ export default function Overlay() {
       canvas.removeEventListener("contextmenu", forward.menu);
       window.removeEventListener("keydown", forward.keyDown);
       window.removeEventListener("keyup", forward.keyUp);
+      window.removeEventListener("blur", forward.blur);
     };
   }, []);
 
@@ -195,7 +230,7 @@ export default function Overlay() {
   );
 }
 
-/** Help in a corner: "F1" when folded, the selector's keys when open. */
+/** Help in a corner: its key when folded, the selector's keys when open. */
 function Help({
   open,
   left,
@@ -213,11 +248,11 @@ function Help({
     return (
       <ChromeButton
         className={`top-3 ${corner} gap-2 rounded-lg px-3 py-1.5 text-xs`}
-        title="Show keyboard shortcuts (F1)"
+        title={`Show keyboard shortcuts (${HELP_KEY})`}
         onClick={onToggle}
       >
         <span className="font-semibold">Shortcuts</span>
-        <Key>F1</Key>
+        <Key>{HELP_KEY}</Key>
       </ChromeButton>
     );
   }
@@ -231,7 +266,7 @@ function Help({
     ["M", magnifier ? "hide the magnifier" : "show the magnifier"],
     ["F", "capture the whole screen"],
     ["Esc", "cancel (or right-click)"],
-    ["F1", "close this help"],
+    [HELP_KEY, "close this help"],
   ];
   return (
     <div

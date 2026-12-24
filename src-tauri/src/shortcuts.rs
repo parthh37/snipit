@@ -319,10 +319,20 @@ pub fn change_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the program is somewhere it will still be at the next login. On macOS a freshly
+/// downloaded app may be running from its disk image, or from a random read-only path that
+/// macOS makes up until the app has been moved to Applications.
+fn installed() -> bool {
+    !cfg!(target_os = "macos")
+        || std::env::current_exe().is_ok_and(|exe| {
+            !exe.starts_with("/Volumes") && !exe.to_string_lossy().contains("/AppTranslocation/")
+        })
+}
+
 /// Turns launch-at-login on the first time a release build runs.
 pub fn init_autostart<R: Runtime>(app: &AppHandle<R>) {
     use tauri_plugin_autostart::ManagerExt;
-    if cfg!(debug_assertions) || settings::get(app).autostart_initialized {
+    if cfg!(debug_assertions) || settings::get(app).autostart_initialized || !installed() {
         return;
     }
     if app.autolaunch().enable().is_ok() {
@@ -351,6 +361,7 @@ mod tests {
             "Shift+PrintScreen",
             "Ctrl+Shift+KeyS",
             "Alt+Digit1",
+            "Ctrl+Alt+Shift+Super+KeyS",
             "F9",
         ] {
             assert!(Shortcut::from_str(accel).is_ok(), "{accel}");

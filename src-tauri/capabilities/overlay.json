@@ -3,10 +3,5 @@
   "identifier": "overlay",
   "description": "Capability for the capture overlays, one per monitor",
   "windows": ["overlay-*"],
-  "permissions": [
-    "core:default",
-    "core:window:allow-show",
-    "core:window:allow-set-focus",
-    "core:window:allow-set-cursor-position"
-  ]
+  "permissions": ["core:default", "core:window:allow-set-cursor-position"]
 }

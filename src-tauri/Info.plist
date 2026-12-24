@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Added to the Info.plist that Tauri generates. macOS shows these texts when a snips folder
+     is somewhere it protects. Screen Recording and Accessibility have no such texts. -->
+<plist version="1.0">
+<dict>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Snipit saves your captures in the folder you picked on the Desktop.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Snipit saves your captures in the folder you picked in Documents.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Snipit saves your captures in the folder you picked in Downloads.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Snipit saves your captures in the folder you picked on this network volume.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Snipit saves your captures in the folder you picked on this disk.</string>
+</dict>
+</plist>

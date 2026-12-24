@@ -11,10 +11,11 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::{
-    AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, Runtime, WebviewUrl,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, menu::CheckMenuItem,
 };
 
+use crate::displays::{self, Area, Display, Floating};
 use crate::settings::{self, Settings};
 use crate::tray;
 
@@ -25,6 +26,9 @@ pub const SETTINGS_CHANGED_EVENT: &str = "settings-changed";
 const COLLAPSE_EVENT: &str = "widget:collapsed";
 /// Tells the widget page which edge it is docked to now; payload is `Edge`.
 const EDGE_EVENT: &str = "widget:edge";
+/// The pointer is over the window, or no longer is; payload is a boolean (macOS only).
+#[cfg(target_os = "macos")]
+const HOVER_EVENT: &str = "widget:hover";
 
 /// Window sizes in logical pixels, as (width, height). The tab is given for the top edge and
 /// turned on its side on a left or right edge; the open card is the same on every edge.
@@ -60,7 +64,7 @@ pub enum Edge {
     Right,
 }
 
-/// Where the widget is docked, in physical screen pixels: the edge, plus a point on the
+/// Where the widget is docked, in the desktop units of [`displays`]: the edge, plus a point on the
 /// monitor it is docked to. On the top edge the point is (tab centre x, top of the work area);
 /// on a side it is (the work area's outermost column on that side, tab centre y). Settings
 /// saved before side docking have no `edge` and mean the top.
@@ -88,36 +92,6 @@ impl Anchor {
             Edge::Top => self.x,
             Edge::Left | Edge::Right => self.y,
         }
-    }
-}
-
-/// A screen rectangle in physical pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Area {
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-}
-
-impl Area {
-    /// The part of a monitor not covered by the taskbar.
-    fn work_area(monitor: &Monitor) -> Self {
-        let rect = monitor.work_area();
-        Self {
-            x: rect.position.x,
-            y: rect.position.y,
-            width: rect.size.width as i32,
-            height: rect.size.height as i32,
-        }
-    }
-
-    fn right(self) -> i32 {
-        self.x + self.width
-    }
-
-    fn bottom(self) -> i32 {
-        self.y + self.height
     }
 }
 
@@ -165,11 +139,11 @@ fn show(app: &AppHandle) {
     app.state::<WidgetState>().0.lock().unwrap().layout = WidgetLayout::Collapsed;
     place(app, &window, None);
     let _ = window.emit_to(LABEL, COLLAPSE_EVENT, ());
-    let _ = window.show();
+    displays::show(&window);
 }
 
 fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
+    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title("Snipit capture widget")
         .visible(false)
         .decorations(false)
@@ -182,8 +156,33 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .skip_taskbar(true)
         .focusable(false)
         .content_protected(true)
+        // On macOS a click would otherwise only wake the window up.
+        .accept_first_mouse(true)
         .inner_size(TAB.0, TAB.1)
-        .build()
+        .build()?;
+    displays::prepare(&window, Floating::Widget);
+    #[cfg(target_os = "macos")]
+    watch_hover(app);
+    Ok(window)
+}
+
+/// Tells the page when the pointer enters or leaves its window: macOS only reports mouse moves
+/// to windows that take the keyboard, which the widget never does.
+#[cfg(target_os = "macos")]
+fn watch_hover(app: &AppHandle) {
+    use std::time::Duration;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut inside = false;
+        while let Some(window) = window(&app) {
+            std::thread::sleep(Duration::from_millis(80));
+            let now = window.is_visible().unwrap_or(false) && cursor_inside(&app) == Some(true);
+            if now != inside {
+                inside = now;
+                let _ = window.emit_to(LABEL, HOVER_EVENT, inside);
+            }
+        }
+    });
 }
 
 /// Turns the widget on or off and remembers the choice.
@@ -215,30 +214,7 @@ pub fn restore_after_capture(app: &AppHandle) {
     }
 }
 
-fn contains(monitor: &Monitor, x: i32, y: i32) -> bool {
-    let (p, s) = (monitor.position(), monitor.size());
-    x >= p.x && x < p.x + s.width as i32 && y >= p.y && y < p.y + s.height as i32
-}
-
-/// The monitor containing the point, if any is connected there.
-fn monitor_containing(app: &AppHandle, x: i32, y: i32) -> Option<Monitor> {
-    let monitors = app.available_monitors().ok()?;
-    monitors.into_iter().find(|m| contains(m, x, y))
-}
-
-/// The monitor containing the point, or the primary one.
-fn monitor_at(app: &AppHandle, x: i32, y: i32) -> Option<Monitor> {
-    monitor_containing(app, x, y).or_else(|| primary_monitor(app))
-}
-
-fn primary_monitor(app: &AppHandle) -> Option<Monitor> {
-    app.primary_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| app.available_monitors().ok()?.into_iter().next())
-}
-
-/// The window's physical size docked to `edge`.
+/// The window's size docked to `edge`.
 fn window_size(edge: Edge, layout: WidgetLayout, scale: f64) -> PhysicalSize<u32> {
     let (w, h) = match (edge, layout) {
         (Edge::Top, WidgetLayout::Collapsed) => TAB,
@@ -312,28 +288,28 @@ fn nearest_edge(area: Area, x: i32, y: i32, current: Edge, bias: i32) -> Edge {
 /// work area of `monitor`, or by default of the monitor the anchor is on. An anchor left on a
 /// monitor that has since been unplugged moves to the middle of the same edge of the primary
 /// monitor. Stores the clamped anchor back, and tells the page if the edge changed.
-fn place(app: &AppHandle, window: &WebviewWindow, monitor: Option<Monitor>) {
+fn place(app: &AppHandle, window: &WebviewWindow, monitor: Option<Display>) {
     let state = app.state::<WidgetState>();
     let mut layout = state.0.lock().unwrap();
     let anchor = layout.anchor;
     let (monitor, wanted) = match (monitor, anchor) {
         (Some(m), a) => (m, a.map(Anchor::along)),
-        (None, Some(a)) => match monitor_containing(app, a.x, a.y) {
+        (None, Some(a)) => match displays::containing(app, a.x, a.y) {
             Some(m) => (m, Some(a.along())),
-            None => match primary_monitor(app) {
+            None => match displays::primary(app) {
                 Some(m) => (m, None),
                 None => return,
             },
         },
-        (None, None) => match primary_monitor(app) {
+        (None, None) => match displays::primary(app) {
             Some(m) => (m, None),
             None => return,
         },
     };
     let edge = anchor.map_or(Edge::Top, |a| a.edge);
     let (position, size, anchor) = layout_on(
-        Area::work_area(&monitor),
-        monitor.scale_factor(),
+        monitor.work_area,
+        monitor.scale,
         edge,
         layout.layout,
         wanted,
@@ -346,12 +322,7 @@ fn place(app: &AppHandle, window: &WebviewWindow, monitor: Option<Monitor>) {
     if edge_changed {
         let _ = window.emit_to(LABEL, EDGE_EVENT, edge);
     }
-    // Moving first lets Windows apply the new monitor's DPI before the final size is set.
-    let _ = window.set_position(position);
-    if window.outer_size().ok() != Some(size) {
-        let _ = window.set_size(size);
-        let _ = window.set_position(position);
-    }
+    displays::place(window, position, size);
 }
 
 #[tauri::command]
@@ -378,17 +349,22 @@ pub fn widget_set_layout(app: AppHandle, layout: WidgetLayout) {
 
 #[tauri::command]
 pub fn widget_drag_start(app: AppHandle) {
-    let (Some(window), Ok(cursor)) = (window(&app), app.cursor_position()) else {
+    let (Some(window), Some((cx, cy))) = (window(&app), displays::cursor(&app)) else {
         return;
     };
-    let (Ok(position), Ok(scale)) = (window.outer_position(), window.scale_factor()) else {
+    let Some((position, _)) = displays::placement(&window) else {
         return;
+    };
+    let scale = if cfg!(target_os = "macos") {
+        1.0
+    } else {
+        window.scale_factor().unwrap_or(1.0)
     };
     let state = app.state::<WidgetState>();
     let mut layout = state.0.lock().unwrap();
     let grab = match layout.anchor.map_or(Edge::Top, |a| a.edge) {
-        Edge::Top => cursor.x - position.x as f64,
-        Edge::Left | Edge::Right => cursor.y - position.y as f64,
+        Edge::Top => cx - f64::from(position.x),
+        Edge::Left | Edge::Right => cy - f64::from(position.y),
     };
     layout.grab = (grab / scale).max(0.0);
 }
@@ -396,15 +372,14 @@ pub fn widget_drag_start(app: AppHandle) {
 /// Follows the cursor along the nearest edge of whichever monitor it is on.
 #[tauri::command]
 pub fn widget_drag_move(app: AppHandle) {
-    let (Some(window), Ok(cursor)) = (window(&app), app.cursor_position()) else {
+    let (Some(window), Some((cx, cy))) = (window(&app), displays::cursor(&app)) else {
         return;
     };
-    let (cx, cy) = (cursor.x as i32, cursor.y as i32);
-    let Some(monitor) = monitor_at(&app, cx, cy) else {
+    let (cx, cy) = (cx as i32, cy as i32);
+    let Some(monitor) = displays::under_cursor(&app) else {
         return;
     };
-    let area = Area::work_area(&monitor);
-    let scale = monitor.scale_factor();
+    let (area, scale) = (monitor.work_area, monitor.scale);
     {
         let state = app.state::<WidgetState>();
         let mut layout = state.0.lock().unwrap();
@@ -421,7 +396,7 @@ pub fn widget_drag_move(app: AppHandle) {
     place(&app, &window, Some(monitor));
 }
 
-/// Whether `point` lies inside the rectangle at `position` of `size` (all physical pixels).
+/// Whether `point` lies inside the rectangle at `position` of `size`.
 fn rect_contains(position: PhysicalPosition<i32>, size: PhysicalSize<u32>, x: f64, y: f64) -> bool {
     let (left, top) = (f64::from(position.x), f64::from(position.y));
     x >= left && x < left + f64::from(size.width) && y >= top && y < top + f64::from(size.height)
@@ -433,13 +408,13 @@ fn rect_contains(position: PhysicalPosition<i32>, size: PhysicalSize<u32>, x: f6
 /// Says yes when it can't tell, so the panel never folds up under the cursor.
 #[tauri::command]
 pub fn widget_cursor_inside(app: AppHandle) -> bool {
-    let (Some(window), Ok(cursor)) = (window(&app), app.cursor_position()) else {
-        return true;
-    };
-    let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else {
-        return true;
-    };
-    rect_contains(position, size, cursor.x, cursor.y)
+    cursor_inside(&app).unwrap_or(true)
+}
+
+fn cursor_inside(app: &AppHandle) -> Option<bool> {
+    let (x, y) = displays::cursor(app)?;
+    let (position, size) = displays::placement(&window(app)?)?;
+    Some(rect_contains(position, size, x, y))
 }
 
 /// Saves where the widget was dropped.

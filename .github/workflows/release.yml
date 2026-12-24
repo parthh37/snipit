@@ -5,8 +5,9 @@ name: Release
 #     `git push --follow-tags`
 #   - on GitHub: Actions → Release → Run workflow. Leave the version as "patch" for the next
 #     patch release, or enter minor, major or an exact version (bumps, commits and tags main)
-# Either way the installers are built, signed for the updater and published as a GitHub
-# release. Installed copies pick it up through latest.json (see plugins.updater in
+# Either way the Windows installers and the macOS app are built, signed for the updater and
+# published together as one GitHub release; if either platform fails, it stays a draft.
+# Installed copies pick it up through latest.json (see plugins.updater in
 # src-tauri/tauri.conf.json). Tags with a suffix (v0.2.0-beta.1) become pre-releases, which
 # the updater ignores.
 
@@ -144,7 +145,7 @@ jobs:
 
       # Fixed names, so the README and website can link to
       # releases/latest/download/Snipit-Setup.exe and always get the newest installer.
-      - name: Upload Snipit-Setup.exe, Snipit-Setup.msi and checksums
+      - name: Upload Snipit-Setup.exe and Snipit-Setup.msi
         env:
           GH_TOKEN: ${{ github.token }}
           ID: ${{ needs.create-release.outputs.id }}
@@ -154,21 +155,84 @@ jobs:
           mkdir -p upload
           cp "$(ls "$bundle"/nsis/*-setup.exe | head -n1)" upload/Snipit-Setup.exe
           cp "$(ls "$bundle"/msi/*.msi | head -n1)" upload/Snipit-Setup.msi
-          cp "$bundle"/nsis/*-setup.exe "$bundle"/msi/*.msi upload/
-          (cd upload && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          for file in Snipit-Setup.exe Snipit-Setup.msi SHA256SUMS.txt; do
-            gh api --method POST \
-              -H "Content-Type: application/octet-stream" \
-              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$ID/assets?name=$file" \
-              --input "upload/$file" --jq .browser_download_url
-          done
+          scripts/upload-asset.sh "$ID" upload/Snipit-Setup.exe upload/Snipit-Setup.msi
 
-  publish:
-    name: Publish release
-    needs: [create-release, build]
-    runs-on: ubuntu-latest
+  # After the Windows job rather than next to it: tauri-action adds each platform to the
+  # latest.json that is already on the release, and two jobs doing that at once could lose one.
+  build-macos:
+    name: Build macOS app
+    needs: [prepare, create-release, build]
+    runs-on: macos-26
     steps:
-      - env:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+
+      # Signed ad hoc (see src-tauri/tauri.macos.conf.json): there is no Apple certificate, so
+      # the app isn't notarised either.
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          releaseId: ${{ needs.create-release.outputs.id }}
+          # One app for Apple silicon and Intel.
+          args: --target universal-apple-darwin --config src-tauri/tauri.release.conf.json
+
+      - name: Upload Snipit.dmg
+        env:
           GH_TOKEN: ${{ github.token }}
           ID: ${{ needs.create-release.outputs.id }}
-        run: gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$ID" -F draft=false
+        run: |
+          set -euo pipefail
+          mkdir -p upload
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg upload/Snipit.dmg
+          scripts/upload-asset.sh "$ID" upload/Snipit.dmg
+
+  # Only runs when both platforms were built, so a release never goes out with one missing.
+  publish:
+    name: Publish release
+    needs: [prepare, create-release, build, build-macos]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ID: ${{ needs.create-release.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+      - name: Download everything on the draft
+        run: |
+          set -euo pipefail
+          mkdir assets
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$ID/assets" \
+            --jq '.[] | "\(.id) \(.name)"' |
+            while read -r id name; do
+              gh api -H "Accept: application/octet-stream" \
+                "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "assets/$name"
+            done
+          ls -l assets
+      - name: Check that both platforms are complete
+        run: node scripts/check-release-assets.mjs assets "${{ needs.prepare.outputs.tag }}"
+      - name: Upload checksums
+        run: |
+          set -euo pipefail
+          cd assets
+          rm -f SHA256SUMS.txt
+          find . -type f ! -name latest.json ! -name '*.sig' -printf '%P\n' | sort |
+            xargs -d '\n' sha256sum -- > ../SHA256SUMS.txt
+          cat ../SHA256SUMS.txt
+          ../scripts/upload-asset.sh "$ID" ../SHA256SUMS.txt
+      - run: gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$ID" -F draft=false

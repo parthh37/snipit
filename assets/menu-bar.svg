@@ -1,0 +1,10 @@
+<!-- The menu bar icon on macOS, a template image: only its shape counts. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">
+  <g fill="none" stroke="#000000" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6 12.5V6h6.5"/>
+    <path d="M23.5 6H30v6.5"/>
+    <path d="M30 23.5V30h-6.5"/>
+    <path d="M12.5 30H6v-6.5"/>
+  </g>
+  <circle cx="18" cy="18" r="4.5" fill="#000000"/>
+</svg>

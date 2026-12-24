@@ -294,7 +294,12 @@ fn notify_available(app: &AppHandle, version: &str) {
         .builder()
         .title(format!("Snipit {version} is available"))
         .body(format!(
-            "Right-click the Snipit tray icon and choose “{}”, or open Snipit.",
+            "{} and choose “{}”, or open Snipit.",
+            if cfg!(target_os = "macos") {
+                "Click the Snipit icon in the menu bar"
+            } else {
+                "Right-click the Snipit tray icon"
+            },
             tray::update_menu_text(version)
         ))
         .show()

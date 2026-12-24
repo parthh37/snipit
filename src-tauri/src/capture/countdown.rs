@@ -7,17 +7,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder,
-};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
 
-use crate::shortcuts;
+use crate::{displays, shortcuts};
 
 pub const LABEL: &str = "countdown";
 /// Seconds left; payload is a number.
 const TICK_EVENT: &str = "countdown:tick";
 /// Logical size of the pill window.
-const SIZE: (f64, f64) = (300.0, 56.0);
+const SIZE: (f64, f64) = (320.0, 56.0);
 
 #[derive(Default)]
 pub struct CountdownState {
@@ -74,20 +72,14 @@ pub fn run(app: &AppHandle, seconds: u32) -> bool {
 }
 
 fn show(app: &AppHandle) {
-    let cursor = app.cursor_position().ok();
-    let monitor = cursor
-        .and_then(|c| app.monitor_from_point(c.x, c.y).ok().flatten())
-        .or_else(|| app.primary_monitor().ok().flatten());
-    let Some(monitor) = monitor else { return };
-    let scale = monitor.scale_factor();
-    let size = PhysicalSize::new(
-        (SIZE.0 * scale).round() as u32,
-        (SIZE.1 * scale).round() as u32,
-    );
-    let area = monitor.work_area();
+    let Some(display) = displays::under_cursor(app) else {
+        return;
+    };
+    let size = display.size(SIZE);
+    let area = display.work_area;
     let position = PhysicalPosition::new(
-        area.position.x + (area.size.width as i32 - size.width as i32) / 2,
-        area.position.y + (area.size.height as i32 - size.height as i32) / 2,
+        area.x + (area.width - size.width as i32) / 2,
+        area.y + (area.height - size.height as i32) / 2,
     );
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title("Snipit capture countdown")
@@ -103,11 +95,10 @@ fn show(app: &AppHandle) {
         .build();
     match window {
         Ok(window) => {
+            displays::prepare(&window, displays::Floating::Pill);
             let _ = window.set_ignore_cursor_events(true);
-            let _ = window.set_position(position);
-            let _ = window.set_size(size);
-            let _ = window.set_position(position);
-            let _ = window.show();
+            displays::place(&window, position, size);
+            displays::show(&window);
         }
         Err(err) => eprintln!("Couldn't show the capture countdown: {err}"),
     }

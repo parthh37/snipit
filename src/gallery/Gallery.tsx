@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, snipUrl, type Snip } from "../lib/api";
+import { DEFAULT_FOLDER, TRASH_NAME } from "../lib/platform";
 import { groupByDate, matches, tagCounts } from "./library";
 
 interface Props {
@@ -61,7 +62,7 @@ export default function Gallery({
   };
 
   const remove = async (snip: Snip) => {
-    if (!window.confirm(`Move "${snip.name}" to the Recycle Bin?`)) return;
+    if (!window.confirm(`Move "${snip.name}" to the ${TRASH_NAME}?`)) return;
     try {
       await api.deleteSnip(snip.path);
       setReload((n) => n + 1);
@@ -126,7 +127,7 @@ export default function Gallery({
               ? `${found.length} of ${snips.length} snips`
               : `${snips.length} snip${snips.length === 1 ? "" : "s"}`
             : " "}{" "}
-          · saved in {folder ?? "Pictures\\Snipit"}
+          · saved in {folder ?? DEFAULT_FOLDER}
         </p>
         <input
           type="search"

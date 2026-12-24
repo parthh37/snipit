@@ -8,6 +8,7 @@ import {
   type ShortcutAction,
   type Theme,
 } from "../lib/api";
+import { DEFAULT_FOLDER, isMac, TRAY_NAME } from "../lib/platform";
 import { acceleratorParts } from "./shortcutFormat";
 import { useShortcutRecorder } from "./useShortcutRecorder";
 
@@ -68,7 +69,7 @@ export default function Settings({ view, onChange, notify }: Props) {
     <div className="max-w-2xl space-y-8">
       <Section
         title="Global shortcuts"
-        hint="Work from any app, even when Snipit is in the tray."
+        hint={`Work from any app, even when Snipit is only in the ${TRAY_NAME}.`}
       >
         <div className="divide-y divide-zinc-200 rounded-xl border border-zinc-200 bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900">
           {(Object.keys(SHORTCUT_LABELS) as ShortcutAction[]).map((action) => (
@@ -125,7 +126,7 @@ export default function Settings({ view, onChange, notify }: Props) {
           name="theme"
           value={settings.theme}
           options={[
-            ["system", "Same as Windows"],
+            ["system", isMac ? "Same as macOS" : "Same as Windows"],
             ["light", "Light"],
             ["dark", "Dark"],
           ]}
@@ -161,13 +162,15 @@ export default function Settings({ view, onChange, notify }: Props) {
             onChange={(e) => void setAutostart(e.target.checked)}
             className="size-4 accent-brand-600"
           />
-          Start Snipit when I sign in to Windows (runs in the system tray)
+          {isMac
+            ? "Open Snipit when I log in (runs in the menu bar)"
+            : "Start Snipit when I sign in to Windows (runs in the system tray)"}
         </label>
       </Section>
 
       <Section
         title="Updates"
-        hint="Snipit asks before installing anything. You can always check by hand from the tray menu."
+        hint={`Snipit asks before installing anything. You can always check by hand from the ${TRAY_NAME} menu.`}
       >
         <label className="flex cursor-pointer items-center gap-3 text-sm">
           <input
@@ -241,7 +244,9 @@ function ShortcutRow({
         <span className="flex-1 text-sm">{SHORTCUT_LABELS[action]}</span>
         <button
           type="button"
-          onClick={() => {
+          onClick={(e) => {
+            // Safari's engine doesn't focus a clicked button, and leaving it has to end this.
+            e.currentTarget.focus();
             setProblem(undefined);
             setRecording(!recording);
           }}
@@ -450,7 +455,7 @@ function SavingOptions({ view, onChange, notify }: SectionProps) {
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <code className="min-w-0 flex-1 truncate rounded-lg border border-zinc-200 bg-white px-3 py-1.5 font-sans text-sm dark:border-zinc-700 dark:bg-zinc-900">
-              {view.galleryDir ?? "Pictures\\Snipit"}
+              {view.galleryDir ?? DEFAULT_FOLDER}
             </code>
             <button
               type="button"
@@ -465,7 +470,7 @@ function SavingOptions({ view, onChange, notify }: SectionProps) {
                 onClick={() => void resetFolder()}
                 className="rounded-lg px-2 py-1.5 text-sm text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
               >
-                Use Pictures\Snipit
+                Use {DEFAULT_FOLDER}
               </button>
             )}
           </div>

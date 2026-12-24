@@ -64,6 +64,8 @@ Milestones are ordered; each one ships something usable. Details and priorities 
 ## M6 — Polish & release
 
 - [ ] Authenticode code signing (SmartScreen)
+- [x] macOS app: universal, same captures, editor and widget, in-app updates
+- [ ] Apple Developer ID signing and notarisation ("Open Anyway", permissions asked again)
 - [ ] winget / Scoop packages
 - [ ] Share plugins (custom HTTP upload, S3, Imgur)
 - [ ] Webcam overlay, click visualisation

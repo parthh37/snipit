@@ -8,6 +8,9 @@ export const MOD_KEY = isMac ? "⌘" : "Ctrl";
 /** Where deleted files go. */
 export const TRASH_NAME = isMac ? "Trash" : "Recycle Bin";
 
+/** Where Snipit's icon sits while it runs. */
+export const TRAY_NAME = isMac ? "menu bar" : "tray";
+
 /** The default snips folder, for display. */
 export const DEFAULT_FOLDER = isMac ? "Pictures/Snipit" : "Pictures\\Snipit";
 

@@ -1,13 +1,27 @@
 //! Enumerates visible top-level windows so the overlay can highlight the window under the cursor.
 
-use super::geometry::Rect;
+use super::geometry::Frame;
 
-#[derive(Debug, Clone, Copy)]
+/// Identifies a window, so a scrolling capture can bring it to the front: its `HWND`.
+#[cfg(not(target_os = "macos"))]
+pub type Target = isize;
+
+/// Identifies a window, so a scrolling capture can bring it to the front.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    pub pid: i32,
+    pub window: u32,
+}
+
+#[derive(Debug, Clone)]
 pub struct TopWindow {
-    /// On-screen frame bounds.
-    pub bounds: Rect,
-    /// The window handle (`HWND`), so a scrolling capture can bring it to the front.
-    pub handle: isize,
+    /// Where it is on the desktop, in system units.
+    pub frame: Frame,
+    pub target: Target,
+    /// Its program and title. Windows looks these up only when they are needed.
+    #[cfg(target_os = "macos")]
+    pub name: (Option<String>, Option<String>),
 }
 
 /// Visible top-level windows in z-order, topmost first.
@@ -70,8 +84,13 @@ pub fn visible_windows() -> Vec<TopWindow> {
             let height = bounds.bottom - bounds.top;
             if width > 0 && height > 0 {
                 found.push(TopWindow {
-                    bounds: Rect::new(bounds.left, bounds.top, width as u32, height as u32),
-                    handle: hwnd.0 as isize,
+                    frame: Frame {
+                        x: bounds.left.into(),
+                        y: bounds.top.into(),
+                        width: width.into(),
+                        height: height.into(),
+                    },
+                    target: hwnd.0 as isize,
                 });
             }
         }
@@ -88,7 +107,22 @@ pub fn visible_windows() -> Vec<TopWindow> {
     found
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn visible_windows() -> Vec<TopWindow> {
+    crate::mac::window_list::pickable()
+        .into_iter()
+        .map(|w| TopWindow {
+            frame: w.frame,
+            target: Target {
+                pid: w.pid,
+                window: w.id,
+            },
+            name: (w.app, w.title),
+        })
+        .collect()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn visible_windows() -> Vec<TopWindow> {
     Vec::new()
 }
@@ -96,7 +130,7 @@ pub fn visible_windows() -> Vec<TopWindow> {
 /// The program (executable name without `.exe`) and title of a window, for naming and
 /// searching snips.
 #[cfg(windows)]
-pub fn describe(handle: isize) -> (Option<String>, Option<String>) {
+pub fn describe(window: &TopWindow) -> (Option<String>, Option<String>) {
     use windows::Win32::Foundation::{CloseHandle, HWND};
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -105,7 +139,7 @@ pub fn describe(handle: isize) -> (Option<String>, Option<String>) {
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowTextW, GetWindowThreadProcessId};
     use windows::core::PWSTR;
 
-    let hwnd = HWND(handle as *mut _);
+    let hwnd = HWND(window.target as *mut _);
     let mut title = [0u16; 256];
     let len = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
     let title = String::from_utf16_lossy(&title[..len]).trim().to_owned();
@@ -138,7 +172,12 @@ pub fn describe(handle: isize) -> (Option<String>, Option<String>) {
     (app, (!title.is_empty()).then_some(title))
 }
 
-#[cfg(not(windows))]
-pub fn describe(_handle: isize) -> (Option<String>, Option<String>) {
+#[cfg(target_os = "macos")]
+pub fn describe(window: &TopWindow) -> (Option<String>, Option<String>) {
+    window.name.clone()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn describe(_window: &TopWindow) -> (Option<String>, Option<String>) {
     (None, None)
 }
