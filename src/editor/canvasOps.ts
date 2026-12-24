@@ -15,7 +15,6 @@ function scratch(width: number, height: number) {
   canvas.height = Math.max(1, Math.round(height));
   const ctx = canvas.getContext("2d")!;
   ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
   return { canvas, ctx };
 }
 
@@ -87,8 +86,23 @@ export function obscure(
   const h = inside.bottom - inside.top;
   if (w < 1 || h < 1) return;
 
-  const copy = scratch(w, h);
-  copy.ctx.drawImage(ctx.canvas, inside.left, inside.top, w, h, 0, 0, w, h);
+  const factor =
+    mode === "pixelate" ? cell : Math.max(1, intensity * 0.45 * r.scale);
+  // Straight to half size when it ends up smaller anyway: this runs on every redraw.
+  const start = factor >= 2 ? 2 : 1;
+  const copy = scratch(Math.ceil(w / start), Math.ceil(h / start));
+  copy.ctx.drawImage(
+    ctx.canvas,
+    inside.left,
+    inside.top,
+    w,
+    h,
+    0,
+    0,
+    copy.canvas.width,
+    copy.canvas.height,
+  );
+  const small = resample(copy.canvas, w / factor, h / factor);
 
   ctx.save();
   ctx.beginPath();
@@ -109,17 +123,14 @@ export function obscure(
     ctx.drawImage(image, inside.left, inside.top, w, h);
   // The average colour goes down first, in case a smoothed edge isn't fully opaque.
   ctx.imageSmoothingEnabled = true;
-  paint(resample(copy.canvas, 1, 1));
+  paint(resample(small, 1, 1));
   if (mode === "pixelate") {
-    const small = resample(copy.canvas, w / cell, h / cell);
     ctx.imageSmoothingEnabled = false;
     // Whole blocks, so the last row and column aren't squeezed.
     ctx.drawImage(small, inside.left, inside.top, w, h);
   } else {
-    const factor = Math.max(1, intensity * 0.45 * r.scale);
-    const small = resample(copy.canvas, w / factor, h / factor);
-    ctx.imageSmoothingQuality = "high";
-    paint(resample(small, w, h));
+    // The last doubling happens as it is painted.
+    paint(factor > 2 ? resample(small, w / 2, h / 2) : small);
   }
   ctx.restore();
 }
