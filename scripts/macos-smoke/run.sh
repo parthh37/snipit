@@ -277,6 +277,24 @@ check "opens the capture in the editor" within 5 shows_main
 sleep 3
 shot 15-editor
 check "Snipit is the active program then" equal "$(tool front)" Snipit
+cp "$file" "$out/15-before-edit.png"
+before=$(count)
+tool key 0 # A, the arrow tool
+sleep 0.5
+tool drag 650 420 1000 580
+sleep 1
+shot 15-editor-arrow
+tool key 1 cmd # save
+# The drag's middle, in the picture: it is shown at 89%, from 561,318 on the screen.
+arrow_saved() { tool image "$file" 296 204 | tail -n1 | awk '{ exit !($1 > 180 && $2 < 90 && $3 < 90) }'; }
+# Well under the 10 seconds after which the editor stops waiting for its PNG worker.
+check "an arrow drawn on it is saved" within 5 arrow_saved
+tool image "$file" 296 204
+check "in the same picture, at its full size" equal "$(size "$file")" "601 401"
+check "and not as a second one" equal "$(count)" "$before"
+check "with a project to edit it again" test -s "${file%.png}.snip"
+cp "$file" "$out/15-edited.png"
+shot 15-editor-saved
 
 echo "== Main window"
 start_app '{"afterCapture":"save","autostartInitialized":true,"trayHintShown":true}'
