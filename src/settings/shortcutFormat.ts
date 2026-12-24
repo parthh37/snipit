@@ -1,3 +1,5 @@
+import { isMac } from "../lib/platform";
+
 const MODIFIER_KEYS = new Set([
   "Control",
   "Shift",
@@ -29,9 +31,33 @@ export function needsModifier(accelerator: string) {
   return !accelerator.includes("+") && !STANDALONE.test(accelerator);
 }
 
-/** `Ctrl+Shift+KeyS` → `["Ctrl", "Shift", "S"]` for display. */
+/** A Mac's modifier symbols, in the order macOS always lists them. */
+const MAC_MODIFIERS: [string, string][] = [
+  ["Ctrl", "⌃"],
+  ["Alt", "⌥"],
+  ["Shift", "⇧"],
+  ["Super", "⌘"],
+];
+
+const MAC_ARROWS: Record<string, string> = {
+  ArrowUp: "↑",
+  ArrowDown: "↓",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+};
+
+/** `Ctrl+Shift+KeyS` → `["Ctrl", "Shift", "S"]` for display, or `["⌃", "⇧", "S"]` on a Mac. */
 export function acceleratorParts(accelerator: string) {
-  return accelerator.split("+").map((part) =>
+  let parts = accelerator.split("+");
+  if (isMac) {
+    const symbols = MAC_MODIFIERS.filter(([name]) => parts.includes(name));
+    const keys = parts.filter((p) => !MAC_MODIFIERS.some(([m]) => m === p));
+    parts = [
+      ...symbols.map(([, symbol]) => symbol),
+      ...keys.map((key) => MAC_ARROWS[key] ?? key),
+    ];
+  }
+  return parts.map((part) =>
     part
       .replace(/^Key([A-Z])$/, "$1")
       .replace(/^Digit(\d)$/, "$1")
@@ -41,3 +67,7 @@ export function acceleratorParts(accelerator: string) {
       .replace("Super", "Win"),
   );
 }
+
+/** The accelerator in one piece: `Ctrl+Shift+S`, or `⌃⇧S` on a Mac. */
+export const acceleratorText = (accelerator: string) =>
+  acceleratorParts(accelerator).join(isMac ? "" : "+");

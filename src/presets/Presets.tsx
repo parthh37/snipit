@@ -282,7 +282,9 @@ function PresetDialog({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
+                onClick={(e) => {
+                  // See the same button in Settings.
+                  e.currentTarget.focus();
                   setProblem(undefined);
                   setRecording(!recording);
                 }}

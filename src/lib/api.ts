@@ -41,7 +41,7 @@ export interface Settings {
   } | null;
   /** Look for new releases on launch and every few hours. */
   autoCheckUpdates: boolean;
-  /** `null` saves in Pictures\Snipit. */
+  /** `null` saves in the Snipit folder in Pictures. */
   outputFolder: string | null;
   filenameTemplate: string;
   theme: Theme;
@@ -75,6 +75,17 @@ export interface SettingsView {
   /** The folder snips are saved in. */
   galleryDir: string | null;
 }
+
+/** What macOS lets Snipit do; always everything on Windows. Mirrors `permissions.rs`. */
+export interface Permissions {
+  screenRecording: boolean;
+  /** Turning the mouse wheel for scrolling captures. */
+  accessibility: boolean;
+}
+export type Permission = keyof Permissions;
+
+/** A capture couldn't start for want of a permission; payload `Permission`. */
+export const PERMISSION_NEEDED_EVENT = "permission:needed";
 
 /** The settings view changed outside the main window (e.g. from the tray); payload `SettingsView`. */
 export const SETTINGS_VIEW_EVENT = "settings-view";
@@ -143,6 +154,11 @@ export const api = {
     invoke<Settings>("set_after_capture", { mode }),
   setAutostart: (enabled: boolean) =>
     invoke<SettingsView>("set_autostart", { enabled }),
+  getPermissions: () => invoke<Permissions>("get_permissions"),
+  /** Opens the page of System Settings where a permission is switched on. */
+  openPermissionSettings: (permission: Permission) =>
+    invoke<void>("open_permission_settings", { permission }),
+  restartApp: () => invoke<void>("restart_app"),
   openKeyboardSettings: () => invoke<void>("open_keyboard_settings"),
   setTheme: (theme: Theme) => invoke<Settings>("set_theme", { theme }),
   setCaptureOptions: (delay: number, cursor: boolean) =>

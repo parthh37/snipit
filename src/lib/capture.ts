@@ -101,6 +101,10 @@ export async function getOverlayFrame(): Promise<ArrayBuffer> {
   }
 }
 
+/** Shows the calling overlay, now that it has drawn its frame. */
+export const showOverlay = (focus: boolean) =>
+  invoke<void>("show_overlay", { focus });
+
 export const finishCapture = (rect: Rect) =>
   invoke<void>("finish_capture", { rect });
 

@@ -3,10 +3,12 @@ import type { ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type ShortcutAction } from "../../lib/api";
 import { annotateClipboard, startCapture } from "../../lib/capture";
-import { acceleratorParts } from "../../settings/shortcutFormat";
+import { TRAY_NAME } from "../../lib/platform";
+import { acceleratorText } from "../../settings/shortcutFormat";
 import {
   WIDGET_COLLAPSED_EVENT,
   WIDGET_EDGE_EVENT,
+  WIDGET_HOVER_EVENT,
   type WidgetEdge,
   widgetEdge,
   openSettings,
@@ -188,6 +190,19 @@ export default function Widget() {
       timer.current = window.setTimeout(() => show("open", null), EXPAND_DELAY);
   };
 
+  // Folding up again is left to the cursor watch above.
+  const enter = useRef(onEnter);
+  useEffect(() => {
+    enter.current = onEnter;
+  });
+  useEffect(() => {
+    const off = listen<boolean>(WIDGET_HOVER_EVENT, (e) => {
+      if (e.payload) enter.current();
+      else window.clearTimeout(timer.current);
+    });
+    return () => void off.then((f) => f());
+  }, []);
+
   const onLeave = () => {
     window.clearTimeout(timer.current);
     if (open && !draggingRef.current) {
@@ -220,7 +235,7 @@ export default function Widget() {
 
   const keysFor = (id: ShortcutAction) => {
     const accel = shortcuts[id];
-    return accel ? acceleratorParts(accel).join("+") : null;
+    return accel ? acceleratorText(accel) : null;
   };
 
   // Dragging the panel's background slides the widget along an edge, or onto another one.
@@ -341,7 +356,7 @@ export default function Widget() {
                       key="hide"
                       icon={<HideIcon />}
                       label="Hide widget"
-                      title="Turn it back on from the tray menu or Settings"
+                      title={`Turn it back on from the ${TRAY_NAME} menu or Settings`}
                       onClick={() => void api.setWidgetVisible(false)}
                     />,
                     <DrawerRow

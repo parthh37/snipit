@@ -27,6 +27,7 @@ body {
 html.transparent,
 html.transparent body {
   background: transparent;
+  overflow: hidden;
 }
 
 /* The capture widget. Its tab and card hang from the top edge of the screen. */

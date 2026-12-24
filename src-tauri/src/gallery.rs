@@ -15,7 +15,7 @@ use crate::library::{self, Meta};
 use crate::settings::{self, DEFAULT_FILENAME_TEMPLATE, Settings};
 use crate::{shortcuts, tray};
 
-/// `Pictures\Snipit`, where snips go unless Settings picks another folder.
+/// `Pictures\Snipit` (`~/Pictures/Snipit` on macOS), where snips go unless Settings picks another folder.
 pub fn default_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
     Ok(app
         .path()
@@ -393,16 +393,30 @@ pub async fn save_snip(
     Ok(path)
 }
 
-/// Moves a snip, and its `.snip` project if it has one, to the Recycle Bin.
+fn trash() -> trash::TrashContext {
+    #[allow(unused_mut)]
+    let mut context = trash::TrashContext::new();
+    // The default asks Finder to do it, which needs yet another permission.
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        context.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    context
+}
+
+/// Moves a snip, and its `.snip` project if it has one, to the Recycle Bin (the Trash on
+/// macOS).
 #[tauri::command]
 pub async fn delete_snip(app: AppHandle, path: String) -> Result<(), String> {
     let path = checked(&app, &path)?;
     let project = project_path(&path);
     if project.is_file() {
-        trash::delete_all([&path, &project]).map_err(|e| e.to_string())?;
+        trash().delete_all([&path, &project])
     } else {
-        trash::delete(&path).map_err(|e| e.to_string())?;
+        trash().delete(&path)
     }
+    .map_err(|e| e.to_string())?;
     library::remove(&app, &path);
     tray::refresh_recent(&app);
     Ok(())
@@ -425,11 +439,7 @@ pub async fn choose_output_folder(
     app: AppHandle,
 ) -> Result<Option<shortcuts::SettingsView>, String> {
     let start = configured_dir(&app).ok();
-    let owner = app
-        .get_webview_window("main")
-        .and_then(|w| w.hwnd().ok())
-        .map(|h| h.0 as isize);
-    let Some(folder) = crate::folder_picker::pick(owner, start.as_deref())? else {
+    let Some(folder) = crate::folder_picker::pick(&app, start.as_deref())? else {
         return Ok(None);
     };
     fs::create_dir_all(&folder).map_err(|e| format!("Can't use {}: {e}", folder.display()))?;

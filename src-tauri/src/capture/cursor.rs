@@ -8,26 +8,30 @@
 
 use xcap::image::RgbaImage;
 
-use super::geometry::Point;
+use super::geometry::{Point, Screen};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pixel {
     /// Straight (not premultiplied) colour and alpha.
     Color([u8; 4]),
     /// Inverts what is underneath.
+    #[cfg(any(windows, test))]
     Invert,
 }
 
 /// The pointer as it was on screen.
 pub struct Cursor {
-    /// Where its top-left corner was, in global physical pixels.
+    /// Where its top-left corner was: its position in system units times `scale`.
     pub origin: Point,
+    /// Pixels per system unit on the monitor it was on.
+    pub scale: f64,
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<Pixel>,
 }
 
 /// Works out each pixel from the cursor rendered on black and on white (BGRA rows).
+#[cfg(any(windows, test))]
 pub fn combine(on_black: &[u8], on_white: &[u8]) -> Vec<Pixel> {
     on_black
         .as_chunks::<4>()
@@ -51,8 +55,23 @@ pub fn combine(on_black: &[u8], on_white: &[u8]) -> Vec<Pixel> {
 }
 
 impl Cursor {
+    /// Blends the cursor into the image of a whole monitor. On a neighbour with another scale
+    /// the few pixels that might stick out over the edge are left out.
+    pub fn draw_onto(&self, screen: &Screen, image: &mut RgbaImage) {
+        if screen.scale == self.scale {
+            let origin = |v: f64| (v * self.scale).round() as i32;
+            self.draw_into(
+                image,
+                Point {
+                    x: origin(screen.frame.x),
+                    y: origin(screen.frame.y),
+                },
+            );
+        }
+    }
+
     /// Blends the cursor into `image`, whose top-left corner is at `image_origin` on screen.
-    pub fn draw_into(&self, image: &mut RgbaImage, image_origin: Point) {
+    fn draw_into(&self, image: &mut RgbaImage, image_origin: Point) {
         let (iw, ih) = image.dimensions();
         for cy in 0..self.height {
             for cx in 0..self.width {
@@ -63,6 +82,7 @@ impl Cursor {
                 }
                 let px = image.get_pixel_mut(x as u32, y as u32);
                 match self.pixels[(cy * self.width + cx) as usize] {
+                    #[cfg(any(windows, test))]
                     Pixel::Invert => {
                         for channel in &mut px.0[..3] {
                             *channel = 255 - *channel;
@@ -84,7 +104,7 @@ impl Cursor {
 
 /// The current mouse pointer, or `None` if it is hidden (or can't be read).
 #[cfg(windows)]
-pub fn grab() -> Option<Cursor> {
+pub fn grab(_app: &tauri::AppHandle) -> Option<Cursor> {
     use std::ffi::c_void;
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
@@ -169,6 +189,7 @@ pub fn grab() -> Option<Cursor> {
                 x: info.ptScreenPos.x - icon_info.xHotspot as i32,
                 y: info.ptScreenPos.y - icon_info.yHotspot as i32,
             },
+            scale: 1.0,
             width: width as u32,
             height: height as u32,
             pixels: combine(&on_black?, &on_white?),
@@ -176,8 +197,11 @@ pub fn grab() -> Option<Cursor> {
     }
 }
 
-#[cfg(not(windows))]
-pub fn grab() -> Option<Cursor> {
+#[cfg(target_os = "macos")]
+pub use crate::mac::cursor::grab;
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn grab(_app: &tauri::AppHandle) -> Option<Cursor> {
     None
 }
 
@@ -202,6 +226,7 @@ mod tests {
     fn draws_clipped_to_the_image() {
         let cursor = Cursor {
             origin: Point { x: 9, y: 19 },
+            scale: 1.0,
             width: 2,
             height: 2,
             pixels: vec![

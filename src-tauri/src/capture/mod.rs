@@ -2,17 +2,18 @@
 //!
 //! A capture freezes every monitor into memory first, then opens one borderless overlay window
 //! per monitor showing that frozen frame. The user selects on the still image, so menus and
-//! hover states stay exactly as they were when the hotkey was pressed. All geometry is in
-//! physical pixels; overlays work in coordinates local to their own monitor.
+//! hover states stay exactly as they were when the hotkey was pressed. Areas are in physical
+//! pixels local to a monitor; see [`geometry::Screen`] for how they relate to the desktop.
 //!
 //! A scrolling capture uses the same overlay to pick the area, then hands it to [`scroll`].
 //! A timed capture first counts down (see [`countdown`]); a repeated capture skips the overlay
 //! and grabs the area of the last one again.
 
 pub mod countdown;
-mod cursor;
+pub mod cursor;
 pub mod geometry;
 pub mod overlays;
+mod screens;
 pub mod scroll;
 mod stitch;
 mod window_list;
@@ -24,14 +25,13 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, ipc::Response};
-use xcap::Monitor;
 use xcap::image::{RgbaImage, imageops};
 
 use crate::gallery::{self, Origin};
 use crate::settings::{self, AfterCapture, CapturePreset, LastCapture};
-use crate::{clipboard, shortcuts, tray, widget};
-use geometry::{Point, Rect};
-use window_list::TopWindow;
+use crate::{clipboard, displays, shortcuts, tray, widget};
+use geometry::{Point, Rect, Screen};
+use window_list::{Target, TopWindow};
 
 /// A new snip was saved to the gallery.
 pub const CAPTURE_SAVED_EVENT: &str = "capture-saved";
@@ -104,7 +104,7 @@ pub struct Delivery {
 }
 
 struct FrozenMonitor {
-    bounds: Rect,
+    screen: Screen,
     /// Shared so an overlay can be handed the frame without holding the session lock.
     image: Arc<RgbaImage>,
 }
@@ -112,9 +112,10 @@ struct FrozenMonitor {
 struct Session {
     request: Request,
     monitors: Vec<FrozenMonitor>,
-    /// Top-level windows with global bounds, topmost first.
+    /// Top-level windows, topmost first.
     windows: Vec<TopWindow>,
-    cursor: Option<Point>,
+    /// Where the mouse pointer was, in system units.
+    cursor: Option<(f64, f64)>,
     /// Overlay window labels, one per monitor in the order of `monitors`.
     overlays: Vec<String>,
     restore_main: bool,
@@ -123,65 +124,63 @@ struct Session {
 impl Session {
     fn monitor_under_cursor(&self) -> usize {
         self.cursor
-            .and_then(|c| self.monitors.iter().position(|m| m.bounds.contains(c)))
+            .and_then(|c| {
+                self.monitors
+                    .iter()
+                    .position(|m| m.screen.local_point(c).is_some())
+            })
             .unwrap_or(0)
     }
 
     /// The window exactly covering `area` (a clicked window), else the one showing at its
-    /// centre. Both are global coordinates.
-    fn window_for(&self, area: Rect) -> (Option<&TopWindow>, bool) {
-        if let Some(w) = self.windows.iter().find(|w| {
-            self.monitors
-                .iter()
-                .any(|m| w.bounds.intersect(&m.bounds) == Some(area))
-        }) {
+    /// centre. `area` is local to `screen`.
+    fn window_for(&self, screen: &Screen, area: Rect) -> (Option<&TopWindow>, bool) {
+        if let Some(w) = self
+            .windows
+            .iter()
+            .find(|w| screen.local_rect(w.frame) == Some(area))
+        {
             return (Some(w), true);
         }
-        let centre = Point {
-            x: area.x + area.width as i32 / 2,
-            y: area.y + area.height as i32 / 2,
-        };
+        let centre = screen.centre_of(area);
         (
-            self.windows.iter().find(|w| w.bounds.contains(centre)),
+            self.windows.iter().find(|w| w.frame.contains(centre)),
             false,
         )
     }
 
-    /// The window a scrolling capture of `area` (local to the monitor at `monitor`) should
-    /// scroll: the window that was clicked, or the one that was showing in the middle of a
-    /// dragged area. Its handle lets it be brought to the front even if it was partly covered.
-    fn scroll_target(&self, monitor: Rect, area: Rect) -> Option<isize> {
-        self.window_for(area.translate(monitor.x, monitor.y))
-            .0
-            .map(|w| w.handle)
+    /// The window a scrolling capture of `area` (local to `screen`) should scroll: the window
+    /// that was clicked, or the one that was showing in the middle of a dragged area. This lets
+    /// it be brought to the front even if it was partly covered.
+    fn scroll_target(&self, screen: &Screen, area: Rect) -> Option<Target> {
+        self.window_for(screen, area).0.map(|w| w.target)
     }
 
-    /// Names the program and window a capture of `area` (global) came from.
-    fn origin(&self, area: Rect) -> Origin {
-        let (window, exact) = self.window_for(area);
+    /// Names the program and window a capture of `area` (local to `screen`) came from.
+    fn origin(&self, screen: &Screen, area: Rect) -> Origin {
+        let (window, exact) = self.window_for(screen, area);
         let mode = match self.request.mode {
             CaptureMode::Scrolling => "scrolling",
             CaptureMode::Fullscreen => "fullscreen",
             CaptureMode::Interactive if exact => "window",
             CaptureMode::Interactive => "region",
         };
-        let (app, title) = window.map_or((None, None), |w| window_list::describe(w.handle));
+        let (app, title) = window.map_or((None, None), window_list::describe);
         Origin { mode, app, title }
     }
 
-    fn delivery(&self, area: Rect) -> Delivery {
+    fn delivery(&self, screen: &Screen, area: Rect) -> Delivery {
         Delivery {
             restore_main: self.restore_main,
             request: self.request.clone(),
-            origin: self.origin(area),
+            origin: self.origin(screen, area),
         }
     }
 
     /// Crops `local` (relative to monitor `index`) out of the frozen frame.
     fn crop(&self, index: usize, local: Rect) -> Option<RgbaImage> {
         let monitor = self.monitors.get(index)?;
-        let full = Rect::new(0, 0, monitor.bounds.width, monitor.bounds.height);
-        let r = local.intersect(&full)?;
+        let r = local.intersect(&monitor.screen.local())?;
         Some(
             imageops::crop_imm(
                 monitor.image.as_ref(),
@@ -274,8 +273,13 @@ fn run(app: &AppHandle, request: Request, settle: bool) -> Result<(), String> {
     if is_busy(app) {
         return Ok(()); // A capture is already open.
     }
+    #[cfg(target_os = "macos")]
+    if !crate::permissions::ensure(app, request.mode == CaptureMode::Scrolling) {
+        return Ok(());
+    }
 
-    // The widget is excluded from screen capture, so it can be hidden without waiting.
+    // On Windows the widget is excluded from screen capture, so it can be hidden without
+    // waiting; `screens::wait_until_clear` takes care of it on macOS.
     widget::hide_for_capture(app);
     let restore_main = hide_main(app);
     if request.delay > 0 {
@@ -292,17 +296,15 @@ fn run(app: &AppHandle, request: Request, settle: bool) -> Result<(), String> {
     } else if settle {
         thread::sleep(Duration::from_millis(150));
     }
+    screens::wait_until_clear();
 
     let state = app.state::<CaptureState>();
     let mut slot = state.0.lock().map_err(|e| e.to_string())?;
     if slot.is_some() || scroll::is_running(app) {
         return Ok(());
     }
-    let mut session = freeze(request, restore_main)?;
-    session.cursor = app.cursor_position().ok().map(|p| Point {
-        x: p.x as i32,
-        y: p.y as i32,
-    });
+    let mut session = freeze(app, request, restore_main)?;
+    session.cursor = displays::cursor(app);
 
     if session.request.repeat {
         drop(slot);
@@ -311,28 +313,32 @@ fn run(app: &AppHandle, request: Request, settle: bool) -> Result<(), String> {
     match session.request.mode {
         CaptureMode::Fullscreen => {
             let index = session.monitor_under_cursor();
-            let bounds = session.monitors[index].bounds;
-            let full = Rect::new(0, 0, bounds.width, bounds.height);
+            let screen = session.monitors[index].screen;
+            let full = screen.local();
             let image = session.crop(index, full).ok_or("Empty monitor")?;
             drop(slot);
-            remember(app, CaptureMode::Fullscreen, bounds);
-            deliver(app, &image, &session.delivery(bounds))
+            remember(app, CaptureMode::Fullscreen, screen.bounds);
+            deliver(app, &image, &session.delivery(&screen, full))
         }
         CaptureMode::Interactive | CaptureMode::Scrolling => {
-            let bounds: Vec<Rect> = session.monitors.iter().map(|m| m.bounds).collect();
-            let labels = overlays::take(app, bounds.len());
+            let screens: Vec<Screen> = session.monitors.iter().map(|m| m.screen).collect();
+            let labels = overlays::take(app, screens.len());
+            #[cfg(target_os = "macos")]
+            let cursor = session.cursor;
             session.overlays = labels.clone();
             *slot = Some(session);
             drop(slot);
             // The overlays may not get keyboard focus (another app can hold the foreground),
             // so Esc is grabbed globally for as long as they are open.
             shortcuts::grab_escape(app);
-            for (label, b) in labels.iter().zip(bounds) {
-                if let Err(err) = overlays::present(app, label, b) {
+            for (label, screen) in labels.iter().zip(&screens) {
+                if let Err(err) = overlays::present(app, label, screen) {
                     cancel(app);
                     return Err(err.to_string());
                 }
             }
+            #[cfg(target_os = "macos")]
+            overlays::follow_pointer(app, labels.into_iter().zip(screens).collect(), cursor);
             Ok(())
         }
     }
@@ -345,13 +351,13 @@ fn repeat_now(app: &AppHandle, session: &Session) -> Result<(), String> {
         .ok_or("There is no capture to repeat yet.")?;
     let index = repeat_monitor(&session.monitors, last)
         .ok_or("The area of the last capture isn't on screen any more.")?;
-    let bounds = session.monitors[index].bounds;
-    let local = last.rect.translate(-bounds.x, -bounds.y);
-    let delivery = session.delivery(last.rect);
+    let screen = session.monitors[index].screen;
+    let local = last.rect.translate(-screen.bounds.x, -screen.bounds.y);
+    let delivery = session.delivery(&screen, local);
     if last.mode == CaptureMode::Scrolling {
-        let target = session.scroll_target(bounds, local);
+        let target = session.scroll_target(&screen, local);
         shortcuts::grab_escape(app);
-        scroll::start(app, bounds, local, target, delivery);
+        scroll::start(app, screen, local, target, delivery);
         return Ok(());
     }
     let image = session.crop(index, local).ok_or("Selection is empty")?;
@@ -362,7 +368,7 @@ fn repeat_now(app: &AppHandle, session: &Session) -> Result<(), String> {
 fn repeat_monitor(monitors: &[FrozenMonitor], last: LastCapture) -> Option<usize> {
     monitors
         .iter()
-        .position(|m| m.bounds.intersect(&last.rect) == Some(last.rect))
+        .position(|m| m.screen.bounds.intersect(&last.rect) == Some(last.rect))
 }
 
 /// Keeps the area of this capture for "Repeat last capture".
@@ -386,38 +392,31 @@ fn hide_main(app: &AppHandle) -> bool {
     let showing = main.is_visible().unwrap_or(false) && !main.is_minimized().unwrap_or(false);
     if showing {
         let _ = main.hide();
+        // Windows activates the next program by itself.
+        #[cfg(target_os = "macos")]
+        crate::mac::input::activate_top_program();
     }
     showing
 }
 
-fn freeze(request: Request, restore_main: bool) -> Result<Session, String> {
+fn freeze(app: &AppHandle, request: Request, restore_main: bool) -> Result<Session, String> {
     let windows = window_list::visible_windows();
     // Scrolling captures grab their own frames, with the cursor parked over the page.
     let pointer = (request.cursor && request.mode != CaptureMode::Scrolling)
-        .then(cursor::grab)
+        .then(|| cursor::grab(app))
         .flatten();
-    let monitors = Monitor::all()
-        .map_err(|e| e.to_string())?
+    let monitors: Vec<_> = screens::freeze()?
         .into_iter()
-        .map(|m| {
-            let bounds = Rect::new(m.x()?, m.y()?, m.width()?, m.height()?);
-            let mut image = m.capture_image()?;
+        .map(|(screen, mut image)| {
             if let Some(pointer) = &pointer {
-                pointer.draw_into(
-                    &mut image,
-                    Point {
-                        x: bounds.x,
-                        y: bounds.y,
-                    },
-                );
+                pointer.draw_onto(&screen, &mut image);
             }
-            Ok(FrozenMonitor {
-                bounds,
+            FrozenMonitor {
+                screen,
                 image: Arc::new(image),
-            })
+            }
         })
-        .collect::<Result<Vec<_>, xcap::XCapError>>()
-        .map_err(|e| format!("Screen capture failed: {e}"))?;
+        .collect();
     if monitors.is_empty() {
         return Err("No monitors found".into());
     }
@@ -597,25 +596,18 @@ pub fn overlay_info(
     let slot = state.0.lock().map_err(|e| e.to_string())?;
     let session = slot.as_ref().ok_or("No capture in progress")?;
     let index = overlay_index(&window, session)?;
-    let bounds = session.monitors.get(index).ok_or("Unknown monitor")?.bounds;
-    let windows = session
-        .windows
-        .iter()
-        .filter_map(|w| local_bounds(w, bounds))
-        .collect();
-    let cursor = session
-        .cursor
-        .filter(|c| bounds.contains(*c))
-        .map(|c| Point {
-            x: c.x - bounds.x,
-            y: c.y - bounds.y,
-        });
+    let screen = session.monitors.get(index).ok_or("Unknown monitor")?.screen;
     Ok(OverlayInfo {
         mode: session.request.mode,
-        width: bounds.width,
-        height: bounds.height,
-        windows,
-        cursor,
+        width: screen.bounds.width,
+        height: screen.bounds.height,
+        // What the overlay highlights, and returns when the window is clicked.
+        windows: session
+            .windows
+            .iter()
+            .filter_map(|w| screen.local_rect(w.frame))
+            .collect(),
+        cursor: session.cursor.and_then(|c| screen.local_point(c)),
     })
 }
 
@@ -652,20 +644,23 @@ pub fn finish_capture(
     let index = overlay_index(&window, slot.as_ref().ok_or("No capture in progress")?)?;
     let session = slot.take().ok_or("No capture in progress")?;
     drop(slot);
-    let bounds = session.monitors.get(index).map(|m| m.bounds);
-    let area = bounds.and_then(|b| rect.intersect(&Rect::new(0, 0, b.width, b.height)));
-    let (Some(bounds), Some(area)) = (bounds, area) else {
+    let screen = session.monitors.get(index).map(|m| m.screen);
+    let area = screen.and_then(|s| rect.intersect(&s.local()));
+    let (Some(screen), Some(area)) = (screen, area) else {
         close_overlays(&app, false);
         return Err("Selection is empty".into());
     };
-    let global = area.translate(bounds.x, bounds.y);
-    remember(&app, session.request.mode, global);
+    remember(
+        &app,
+        session.request.mode,
+        area.translate(screen.bounds.x, screen.bounds.y),
+    );
     if session.request.mode == CaptureMode::Scrolling {
-        let target = session.scroll_target(bounds, area);
-        let delivery = session.delivery(global);
+        let target = session.scroll_target(&screen, area);
+        let delivery = session.delivery(&screen, area);
         // Started before the overlays close, so an Esc pressed in between already finishes the
         // scrolling capture instead of being lost.
-        scroll::start(&app, bounds, area, target, delivery);
+        scroll::start(&app, screen, area, target, delivery);
         close_overlays(&app, true);
         return Ok(());
     }
@@ -673,7 +668,7 @@ pub fn finish_capture(
     let image = session.crop(index, area).ok_or("Selection is empty")?;
     thread::spawn(move || {
         // Looking up the window's program can take a moment, so it happens off the UI thread.
-        let delivery = session.delivery(global);
+        let delivery = session.delivery(&screen, area);
         if let Err(err) = deliver(&app, &image, &delivery) {
             report_error(&app, err);
         }
@@ -704,22 +699,13 @@ pub fn cancel(app: &AppHandle) {
     }
 }
 
-/// A window's bounds on the monitor at `monitor`, in that monitor's local coordinates: what the
-/// overlay highlights and returns when the window is clicked.
-fn local_bounds(window: &TopWindow, monitor: Rect) -> Option<Rect> {
-    window
-        .bounds
-        .intersect(&monitor)
-        .map(|r| r.translate(-monitor.x, -monitor.y))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn monitor(x: i32, y: i32, width: u32, height: u32) -> FrozenMonitor {
         FrozenMonitor {
-            bounds: Rect::new(x, y, width, height),
+            screen: Screen::from_pixels(Rect::new(x, y, width, height)),
             image: Arc::new(RgbaImage::new(1, 1)),
         }
     }
