@@ -41,7 +41,7 @@ export interface Settings {
   } | null;
   /** Look for new releases on launch and every few hours. */
   autoCheckUpdates: boolean;
-  /** `null` saves in Pictures\Snipit. */
+  /** `null` saves in the Snipit folder in Pictures. */
   outputFolder: string | null;
   filenameTemplate: string;
   theme: Theme;
@@ -76,6 +76,17 @@ export interface SettingsView {
   galleryDir: string | null;
 }
 
+/** What macOS lets Snipit do; always everything on Windows. Mirrors `permissions.rs`. */
+export interface Permissions {
+  screenRecording: boolean;
+  /** Turning the mouse wheel for scrolling captures. */
+  accessibility: boolean;
+}
+export type Permission = keyof Permissions;
+
+/** A capture couldn't start for want of a permission; payload `Permission`. */
+export const PERMISSION_NEEDED_EVENT = "permission:needed";
+
 /** The settings view changed outside the main window (e.g. from the tray); payload `SettingsView`. */
 export const SETTINGS_VIEW_EVENT = "settings-view";
 /** The tray asks the main window to switch view; payload is the view name. */
@@ -88,7 +99,7 @@ export interface Snip {
   name: string;
   modified: number;
   size: number;
-  /** A `.snip` project sits beside it, so its annotations can still be edited. */
+  /** It has been edited: a `.snip` beside it holds the original and the annotations. */
   editable: boolean;
   tags: string[];
   /** The program it was captured from, e.g. "chrome". */
@@ -108,28 +119,17 @@ export const api = {
   readSnipProject: (path: string) =>
     invoke<ArrayBuffer>("read_snip_project", { path }),
   /**
-   * Saves the flattened PNG as an edit of `path` (or as a new snip when it is null), plus the
-   * `.snip` project beside it. Returns the PNG's path.
-   *
-   * With `replace`, a capture that has no project yet is overwritten instead of getting an
-   * `_edited` copy (a preset adding its effects); the project keeps its original pixels.
+   * Saves the flattened PNG over `path` (or as a new snip when it is null), plus the `.snip`
+   * project beside it, which keeps the original pixels. Returns the PNG's path.
    */
-  saveSnip: (
-    png: Uint8Array,
-    path: string | null,
-    project?: Uint8Array,
-    replace = false,
-  ) => {
+  saveSnip: (png: Uint8Array, path: string | null, project: Uint8Array) =>
     // One request carries both files: the PNG, then the project.
-    const body = project ? concat(png, project) : png;
-    return invoke<string>("save_snip", body, {
+    invoke<string>("save_snip", concat(png, project), {
       headers: {
         ...(path ? { "x-snip-path": encodeURIComponent(path) } : {}),
-        ...(project ? { "x-png-length": String(png.length) } : {}),
-        ...(replace ? { "x-snip-replace": "1" } : {}),
+        "x-png-length": String(png.length),
       },
-    });
-  },
+    }),
   deleteSnip: (path: string) => invoke<void>("delete_snip", { path }),
   revealSnip: (path: string) => invoke<void>("reveal_snip", { path }),
   openGalleryFolder: () => invoke<void>("open_gallery_folder"),
@@ -154,6 +154,11 @@ export const api = {
     invoke<Settings>("set_after_capture", { mode }),
   setAutostart: (enabled: boolean) =>
     invoke<SettingsView>("set_autostart", { enabled }),
+  getPermissions: () => invoke<Permissions>("get_permissions"),
+  /** Opens the page of System Settings where a permission is switched on. */
+  openPermissionSettings: (permission: Permission) =>
+    invoke<void>("open_permission_settings", { permission }),
+  restartApp: () => invoke<void>("restart_app"),
   openKeyboardSettings: () => invoke<void>("open_keyboard_settings"),
   setTheme: (theme: Theme) => invoke<Settings>("set_theme", { theme }),
   setCaptureOptions: (delay: number, cursor: boolean) =>

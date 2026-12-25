@@ -30,7 +30,9 @@ import {
   repeatLastCapture,
   startCapture,
 } from "../../lib/capture";
+import { isMac, keys, modHeld, TRAY_NAME } from "../../lib/platform";
 import Settings, { Keys } from "../../settings/Settings";
+import PermissionBanner from "./PermissionBanner";
 import UpdateBanner from "./UpdateBanner";
 import { useUpdater } from "./useUpdater";
 
@@ -68,7 +70,7 @@ const captureModes: {
   },
   {
     name: "From clipboard",
-    hint: "Annotate a copied image (Ctrl+V)",
+    hint: `Annotate a copied image (${keys("Ctrl+V")})`,
     shortcut: "annotateClipboard",
     run: annotateClipboard,
   },
@@ -167,13 +169,26 @@ export default function MainWindow() {
     };
   }, [notify, openSnip, refreshGallery]);
 
-  // Ctrl+V outside the editor annotates the clipboard image.
+  // Files can also come and go outside Snipit, so look again whenever the window comes back.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refreshGallery();
+    };
+    window.addEventListener("focus", refreshGallery);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", refreshGallery);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [refreshGallery]);
+
+  // Ctrl+V (⌘V on a Mac) outside the editor annotates the clipboard image.
   useEffect(() => {
     if (doc) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
       if (target.tagName === "INPUT" || target.tagName === "TEXTAREA") return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+      if (modHeld(e) && e.key.toLowerCase() === "v") {
         e.preventDefault();
         annotateClipboard().catch((err) => notify(errorMessage(err)));
       }
@@ -195,6 +210,7 @@ export default function MainWindow() {
         onInstall={updater.install}
         onDismiss={updater.dismiss}
       />
+      {isMac && <PermissionBanner notify={notify} />}
       {doc ? (
         <Editor
           doc={doc}
@@ -202,6 +218,7 @@ export default function MainWindow() {
           onSaved={refreshGallery}
           notify={notify}
           onOpenSnip={(path) => void openSnip(path)}
+          refreshKey={galleryKey}
         />
       ) : (
         <>
@@ -234,7 +251,7 @@ export default function MainWindow() {
                     <p className="flex-1">
                       {reservedByWindows
                         ? "Windows is using the Print Screen key for Snipping Tool. Turn off “Use the Print screen key to open screen capture” to capture with PrtSc."
-                        : "Snipit couldn't register its capture shortcut; another app is probably using it. Pick a different key in Settings, or capture from here or the tray menu."}
+                        : `Snipit couldn't register its capture shortcut; another app is probably using it. Pick a different key in Settings, or capture from here or the ${TRAY_NAME} menu.`}
                     </p>
                     <button
                       type="button"
@@ -359,7 +376,9 @@ export default function MainWindow() {
           </section>
 
           <footer className="flex items-center justify-between border-t border-zinc-200 px-6 py-3 text-xs text-zinc-400 dark:border-zinc-800 dark:text-zinc-500">
-            <span>Closing this window keeps Snipit running in the tray.</span>
+            <span>
+              Closing this window keeps Snipit running in the {TRAY_NAME}.
+            </span>
             <span className="flex items-center gap-3">
               <button
                 type="button"

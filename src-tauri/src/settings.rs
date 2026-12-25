@@ -29,7 +29,7 @@ pub enum AfterCapture {
     Save,
 }
 
-/// Light or dark windows; `System` follows Windows.
+/// Light or dark windows; `System` follows Windows or macOS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Theme {
@@ -44,13 +44,29 @@ pub const CAPTURE_DELAYS: [u32; 4] = [0, 3, 5, 10];
 
 pub const DEFAULT_FILENAME_TEMPLATE: &str = "Snipit_{date}_{time}";
 
+#[cfg(not(target_os = "macos"))]
+const DEFAULT_SHORTCUTS: [(ShortcutAction, &str); 3] = [
+    (ShortcutAction::CaptureRegion, "PrintScreen"),
+    (ShortcutAction::CaptureFullscreen, "Shift+PrintScreen"),
+    (ShortcutAction::CaptureScrolling, "Ctrl+PrintScreen"),
+];
+
+/// Macs have no Print Screen key, and macOS keeps ⇧⌘3 to ⇧⌘6 (also with ⌃) for its own
+/// screenshots. With ⌥ added they are free, and still easy to remember.
+#[cfg(target_os = "macos")]
+const DEFAULT_SHORTCUTS: [(ShortcutAction, &str); 3] = [
+    (ShortcutAction::CaptureRegion, "Alt+Shift+Super+Digit4"),
+    (ShortcutAction::CaptureFullscreen, "Alt+Shift+Super+Digit3"),
+    (ShortcutAction::CaptureScrolling, "Alt+Shift+Super+Digit5"),
+];
+
 /// The area of the most recent capture, so it can be captured again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LastCapture {
     /// `Interactive` (a region or window), `Fullscreen` or `Scrolling`.
     pub mode: CaptureMode,
-    /// Global screen coordinates in physical pixels.
+    /// In the global pixels of `capture::geometry::Screen`.
     pub rect: Rect,
 }
 
@@ -106,7 +122,7 @@ pub struct Settings {
     pub widget_position: Option<Anchor>,
     /// Look for new releases on launch and every few hours (release builds only).
     pub auto_check_updates: bool,
-    /// Where snips are saved; `None` means `Pictures\Snipit`.
+    /// Where snips are saved; `None` means `gallery::default_dir`.
     pub output_folder: Option<PathBuf>,
     /// Name for new snips, without the extension (see `gallery::format_name`).
     pub filename_template: String,
@@ -122,14 +138,10 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            shortcuts: BTreeMap::from([
-                (ShortcutAction::CaptureRegion, "PrintScreen".into()),
-                (
-                    ShortcutAction::CaptureFullscreen,
-                    "Shift+PrintScreen".into(),
-                ),
-                (ShortcutAction::CaptureScrolling, "Ctrl+PrintScreen".into()),
-            ]),
+            shortcuts: DEFAULT_SHORTCUTS
+                .into_iter()
+                .map(|(action, accelerator)| (action, accelerator.into()))
+                .collect(),
             after_capture: AfterCapture::default(),
             autostart_initialized: false,
             tray_hint_shown: false,
@@ -246,11 +258,21 @@ mod tests {
                 .shortcuts
                 .get(&ShortcutAction::CaptureRegion)
                 .map(String::as_str),
-            Some("PrintScreen")
+            Some(DEFAULT_SHORTCUTS[0].1)
         );
 
         let json = serde_json::to_string(&settings).unwrap();
-        assert!(json.contains(r#""captureRegion":"PrintScreen""#));
+        let region = format!(r#""captureRegion":"{}""#, DEFAULT_SHORTCUTS[0].1);
+        assert!(json.contains(&region));
+    }
+
+    #[test]
+    fn default_shortcuts_can_be_registered() {
+        use std::str::FromStr;
+        use tauri_plugin_global_shortcut::Shortcut;
+        for (_, accelerator) in DEFAULT_SHORTCUTS {
+            assert!(Shortcut::from_str(accelerator).is_ok(), "{accelerator}");
+        }
     }
 
     #[test]

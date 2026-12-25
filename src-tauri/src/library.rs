@@ -102,19 +102,6 @@ pub fn record<R: Runtime>(app: &AppHandle<R>, path: &Path, meta: Meta) {
     });
 }
 
-/// Gives an edited copy the tags and origin of the snip it was made from.
-pub fn inherit<R: Runtime>(app: &AppHandle<R>, from: &Path, to: &Path) {
-    with(app, |entries| {
-        if entries.contains_key(&key(to)) {
-            return;
-        }
-        if let Some(meta) = entries.get(&key(from)).cloned() {
-            entries.insert(key(to), meta);
-            save(app, entries);
-        }
-    });
-}
-
 pub fn remove<R: Runtime>(app: &AppHandle<R>, path: &Path) {
     with(app, |entries| {
         if entries.remove(&key(path)).is_some() {

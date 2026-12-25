@@ -1,12 +1,20 @@
-//! The Windows "Select folder" dialog, for choosing where snips are saved.
+//! The system's "Select folder" dialog, for choosing where snips are saved.
 
+#[cfg(not(target_os = "macos"))]
 use std::path::{Path, PathBuf};
 
-/// Shows the folder picker over `owner` (a window handle), starting in `start`. Returns `None`
-/// when cancelled. Blocks until the dialog closes, so call it off the main thread.
+#[cfg(not(target_os = "macos"))]
+use tauri::AppHandle;
+
+#[cfg(target_os = "macos")]
+pub use crate::mac::dialogs::pick_folder as pick;
+
+/// Shows the folder picker over the main window, starting in `start`. Returns `None` when
+/// cancelled. Blocks until the dialog closes, so call it off the main thread.
 #[cfg(windows)]
-pub fn pick(owner: Option<isize>, start: Option<&Path>) -> Result<Option<PathBuf>, String> {
+pub fn pick(app: &AppHandle, start: Option<&Path>) -> Result<Option<PathBuf>, String> {
     use std::os::windows::ffi::OsStrExt;
+    use tauri::Manager;
     use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
@@ -34,7 +42,10 @@ pub fn pick(owner: Option<isize>, start: Option<&Path>) -> Result<Option<PathBuf
                     let _ = dialog.SetFolder(&item);
                 }
             }
-            let owner = owner.map(|h| HWND(h as *mut _));
+            let owner = app
+                .get_webview_window("main")
+                .and_then(|w| w.hwnd().ok())
+                .map(|h| HWND(h.0));
             if let Err(err) = dialog.Show(owner) {
                 return if err.code() == ERROR_CANCELLED.to_hresult() {
                     Ok(None)
@@ -55,7 +66,7 @@ pub fn pick(owner: Option<isize>, start: Option<&Path>) -> Result<Option<PathBuf
     }
 }
 
-#[cfg(not(windows))]
-pub fn pick(_owner: Option<isize>, _start: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    Err("Choosing a folder is only supported on Windows".into())
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn pick(_app: &AppHandle, _start: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    Err("Choosing a folder isn't supported here".into())
 }

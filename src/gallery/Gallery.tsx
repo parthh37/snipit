@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, snipUrl, type Snip } from "../lib/api";
+import { DEFAULT_FOLDER, TRASH_NAME } from "../lib/platform";
 import { groupByDate, matches, tagCounts } from "./library";
 
 interface Props {
-  /** Bumped whenever a snip is added or changed. */
+  /** Bumped whenever a snip is added, changed or deleted. */
   refreshKey: number;
   onOpen: (snip: Snip) => void;
   notify: (message: string) => void;
@@ -34,13 +35,21 @@ export default function Gallery({
   const [tag, setTag] = useState<string | null>(null);
 
   useEffect(() => {
+    // A slow earlier answer must not replace a newer one.
+    let stale = false;
     api
       .listSnips()
       .then((list) => {
+        if (stale) return;
         setSnips(list);
         setNow(Date.now());
       })
-      .catch((e) => notify(errorMessage(e)));
+      .catch((e) => {
+        if (!stale) notify(errorMessage(e));
+      });
+    return () => {
+      stale = true;
+    };
   }, [refreshKey, reload, notify]);
 
   const copy = async (snip: Snip) => {
@@ -53,7 +62,7 @@ export default function Gallery({
   };
 
   const remove = async (snip: Snip) => {
-    if (!window.confirm(`Move "${snip.name}" to the Recycle Bin?`)) return;
+    if (!window.confirm(`Move "${snip.name}" to the ${TRASH_NAME}?`)) return;
     try {
       await api.deleteSnip(snip.path);
       setReload((n) => n + 1);
@@ -118,7 +127,7 @@ export default function Gallery({
               ? `${found.length} of ${snips.length} snips`
               : `${snips.length} snip${snips.length === 1 ? "" : "s"}`
             : " "}{" "}
-          · saved in {folder ?? "Pictures\\Snipit"}
+          · saved in {folder ?? DEFAULT_FOLDER}
         </p>
         <input
           type="search"
@@ -248,10 +257,10 @@ function SnipCard({
         />
         {snip.editable && (
           <span
-            title="Annotations can still be edited"
+            title="Edited. Open it to change the annotations or restore the original"
             className="absolute top-2 left-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white"
           >
-            Editable
+            Edited
           </span>
         )}
       </button>

@@ -6,17 +6,14 @@
 //! it closes. Each window serves a single capture, so it can never flash an earlier frame.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
-};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use xcap::image::RgbaImage;
 
-use super::geometry::Rect;
+use super::geometry::Screen;
 
 /// Every overlay label starts with this (the overlay capability matches `overlay-*`).
 pub const PREFIX: &str = "overlay-";
@@ -44,7 +41,7 @@ pub fn is_overlay(label: &str) -> bool {
 
 fn build(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
     // Created hidden; the overlay page shows itself once the frozen frame is drawn.
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title("Snipit capture")
         .visible(false)
         .decorations(false)
@@ -52,7 +49,10 @@ fn build(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
         .shadow(false)
         .always_on_top(true)
         .skip_taskbar(true)
-        .build()
+        .build()?;
+    #[cfg(target_os = "macos")]
+    crate::mac::windows::make_panel(&window, crate::mac::windows::Kind::Overlay);
+    Ok(window)
 }
 
 /// Labels for the overlays of a capture across `count` monitors: ready spares first, then new
@@ -67,18 +67,84 @@ pub fn take(app: &AppHandle, count: usize) -> Vec<String> {
     labels
 }
 
-/// Moves overlay `label` onto the monitor at `bounds` and tells it to start.
-pub fn present(app: &AppHandle, label: &str, bounds: Rect) -> tauri::Result<()> {
+/// Moves overlay `label` onto `screen` and tells it to start.
+pub fn present(app: &AppHandle, label: &str, screen: &Screen) -> tauri::Result<()> {
     let window = match app.get_webview_window(label) {
         Some(window) => window,
         // A window built here asks for its capture as soon as its page loads.
         None => build(app, label)?,
     };
-    // Physical units, so it lands exactly on the monitor whatever its scale factor.
-    window.set_position(PhysicalPosition::new(bounds.x, bounds.y))?;
-    window.set_size(PhysicalSize::new(bounds.width, bounds.height))?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        use tauri::{PhysicalPosition, PhysicalSize};
+        // Physical units, so it lands exactly on the monitor whatever its scale factor.
+        let b = screen.bounds;
+        window.set_position(PhysicalPosition::new(b.x, b.y))?;
+        window.set_size(PhysicalSize::new(b.width, b.height))?;
+    }
+    // A web view that is off screen doesn't draw, so here it goes on screen right away, fully
+    // transparent until its page calls [`show_overlay`].
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac::windows::set_frame(app, label, screen.frame);
+        crate::mac::windows::order_front(app, label);
+    }
     window.emit_to(label, START_EVENT, ())?;
     Ok(())
+}
+
+/// Shows the calling overlay once its page has drawn the frame. `focus` is set for the one
+/// under the cursor, so Esc reaches the right overlay.
+#[tauri::command]
+pub fn show_overlay(window: WebviewWindow, focus: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac::windows::reveal(window.app_handle(), window.label());
+        if focus {
+            crate::mac::windows::focus(window.app_handle(), window.label());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window.show().map_err(|e| e.to_string())?;
+        if focus {
+            window.set_focus().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+/// macOS only tells the window that has the keyboard about mouse moves, so keep giving it to
+/// the overlay under the pointer until the overlays close.
+#[cfg(target_os = "macos")]
+pub fn follow_pointer(
+    app: &AppHandle,
+    overlays: Vec<(String, Screen)>,
+    cursor: Option<(f64, f64)>,
+) {
+    let under = move |p: (f64, f64)| {
+        overlays
+            .iter()
+            .find(|(_, screen)| screen.local_point(p).is_some())
+            .map(|(label, _)| label.clone())
+    };
+    let mut current = cursor.and_then(&under);
+    let app = app.clone();
+    thread::spawn(move || {
+        while let Some(label) = &current
+            && app.get_webview_window(label).is_some()
+        {
+            thread::sleep(Duration::from_millis(30));
+            if let Some(next) = crate::mac::input::cursor().and_then(&under)
+                && Some(&next) != current.as_ref()
+                && !crate::mac::input::mouse_down()
+            {
+                crate::mac::windows::focus(&app, &next);
+                current = Some(next);
+            }
+        }
+    });
 }
 
 /// Hands `image` to the page in `window` through WebView2 shared memory, where it arrives as a
@@ -91,7 +157,7 @@ pub fn share_frame(window: &WebviewWindow, image: Arc<RgbaImage>) -> Result<(), 
     };
     use windows::core::{Interface, w};
 
-    let (done, result) = mpsc::sync_channel(1);
+    let (done, result) = std::sync::mpsc::sync_channel(1);
     window
         .with_webview(move |webview| {
             let post = || -> windows::core::Result<()> {

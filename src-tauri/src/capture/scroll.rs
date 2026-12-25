@@ -6,22 +6,22 @@
 //! The frames are stitched into one image by [`super::stitch`].
 //!
 //! While it runs, a small click-through status pill sits at the top of the monitor. Like the
-//! capture widget it is excluded from screen capture, so it never shows up in the frames.
+//! capture widget it is excluded from screen capture, so it never shows up in the frames. On macOS,
+//! turning the wheel in other programs takes the Accessibility permission.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder,
-};
-use xcap::Monitor;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
 use xcap::image::RgbaImage;
 
-use super::geometry::{Point, Rect};
+use super::geometry::{Rect, Screen};
+use super::screens::Grabber;
 use super::stitch::{self, Step, Stitcher};
-use crate::{shortcuts, tray, widget};
+use super::window_list::Target;
+use crate::{displays, shortcuts, tray, widget};
 
 pub const STATUS_LABEL: &str = "scroll-status";
 /// Progress for the status pill; payload [`Progress`].
@@ -35,12 +35,19 @@ const MIN_AREA_HEIGHT: u32 = 80;
 const MAX_HEIGHT: u32 = 20_000;
 const MAX_STEPS: usize = 400;
 /// Wheel notches per burst, and how many bursts at most, when scrolling back to the top.
+#[cfg(not(target_os = "macos"))]
 const TOP_NOTCHES: i32 = 15;
 const TOP_BURSTS: usize = 25;
 /// Each step aims to scroll this share of the scrolling part of the area, so consecutive frames
 /// overlap enough to be lined up.
 const STEP_SHARE: f64 = 0.55;
+#[cfg(not(target_os = "macos"))]
 const MAX_NOTCHES: i32 = 20;
+/// Notches are smaller on macOS (see `mac::input`).
+#[cfg(target_os = "macos")]
+const TOP_NOTCHES: i32 = 40;
+#[cfg(target_os = "macos")]
+const MAX_NOTCHES: i32 = 40;
 /// Columns at each side of the area ignored when lining frames up (logical pixels): room for a
 /// scrollbar and the window border.
 const SCROLLBAR_MARGIN: f64 = 24.0;
@@ -94,13 +101,13 @@ fn stop_requested(app: &AppHandle) -> bool {
     app.state::<ScrollState>().stop.load(Ordering::SeqCst)
 }
 
-/// Starts scrolling `area` (local to `monitor`) on a worker thread. `target` is the window to
-/// bring to the front first (a window handle), if known.
+/// Starts scrolling `area` (local to `screen`) on a worker thread. `target` is the window to
+/// bring to the front first, if known.
 pub fn start(
     app: &AppHandle,
-    monitor: Rect,
+    screen: Screen,
     area: Rect,
-    target: Option<isize>,
+    target: Option<Target>,
     delivery: super::Delivery,
 ) {
     let state = app.state::<ScrollState>();
@@ -112,8 +119,8 @@ pub fn start(
     // Esc is still grabbed from the capture overlay, and the widget still hidden; both are
     // handed back below once the capture is done.
     thread::spawn(move || {
-        show_status(&app, monitor);
-        let result = capture(&app, monitor, area, target);
+        show_status(&app, &screen);
+        let result = capture(&app, screen, area, target);
         close_status(&app);
         shortcuts::release_escape(&app);
         app.state::<ScrollState>()
@@ -144,34 +151,7 @@ pub fn start(
     });
 }
 
-/// Grabs the picked area of one monitor.
-struct Grabber {
-    monitor: Monitor,
-    area: Rect,
-}
-
 impl Grabber {
-    fn new(bounds: Rect, area: Rect) -> Result<Self, String> {
-        let monitor = Monitor::all()
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .find(|m| m.x().ok() == Some(bounds.x) && m.y().ok() == Some(bounds.y))
-            .ok_or("The monitor went away")?;
-        Ok(Self { monitor, area })
-    }
-
-    /// The monitor's scale factor.
-    fn scale(&self) -> f64 {
-        self.monitor.scale_factor().map_or(1.0, f64::from)
-    }
-
-    fn grab(&self) -> Result<RgbaImage, String> {
-        let a = self.area;
-        self.monitor
-            .capture_region(a.x as u32, a.y as u32, a.width, a.height)
-            .map_err(|e| format!("Screen capture failed: {e}"))
-    }
-
     /// Grabs a frame once the view has stopped moving (smooth scrolling, lazy images), or after
     /// a short timeout for pages that never stop animating.
     fn settled(&self) -> Result<RgbaImage, String> {
@@ -192,20 +172,17 @@ impl Grabber {
 /// Runs the capture. Returns the stitched image and whether the area scrolled at all.
 fn capture(
     app: &AppHandle,
-    monitor: Rect,
+    screen: Screen,
     area: Rect,
-    target: Option<isize>,
+    target: Option<Target>,
 ) -> Result<(RgbaImage, bool), String> {
     if area.height < MIN_AREA_HEIGHT || area.width < 16 {
         return Err("Pick a larger area to scroll.".into());
     }
     thread::sleep(OVERLAYS_GONE);
-    let grabber = Grabber::new(monitor, area)?;
-    let centre = Point {
-        x: monitor.x + area.x + area.width as i32 / 2,
-        y: monitor.y + area.y + area.height as i32 / 2,
-    };
-    let mut wheel = Wheel::new(centre, target);
+    let grabber = Grabber::new(app, screen, area)?;
+    let (x, y) = screen.centre_of(area);
+    let mut wheel = Wheel::new((x.floor(), y.floor()), target);
     let progress = |phase, height, wheel: &Wheel| {
         let _ = app.emit_to(
             STATUS_LABEL,
@@ -302,22 +279,21 @@ fn probe(wheel: &Wheel, grabber: &Grabber, frame: &mut RgbaImage) -> Result<bool
     Ok(false)
 }
 
-fn show_status(app: &AppHandle, monitor: Rect) {
-    let scale = app
-        .available_monitors()
-        .ok()
-        .and_then(|all| {
-            all.into_iter()
-                .find(|m| m.position().x == monitor.x && m.position().y == monitor.y)
-        })
-        .map_or(1.0, |m| m.scale_factor());
-    let size = PhysicalSize::new(
-        (STATUS_SIZE.0 * scale).round() as u32,
-        (STATUS_SIZE.1 * scale).round() as u32,
-    );
+fn show_status(app: &AppHandle, screen: &Screen) {
+    let (x, y) = screen.centre_of(screen.local());
+    let Some(display) = displays::containing(app, x as i32, y as i32) else {
+        return;
+    };
+    let size = display.size(STATUS_SIZE);
+    // The menu bar would run into the pill on macOS.
+    let area = if cfg!(target_os = "macos") {
+        display.work_area
+    } else {
+        display.bounds
+    };
     let position = PhysicalPosition::new(
-        monitor.x + (monitor.width as i32 - size.width as i32) / 2,
-        monitor.y + (16.0 * scale).round() as i32,
+        area.x + (area.width - size.width as i32) / 2,
+        area.y + (16.0 * display.scale).round() as i32,
     );
     let window = WebviewWindowBuilder::new(app, STATUS_LABEL, WebviewUrl::App("index.html".into()))
         .title("Snipit scrolling capture")
@@ -333,12 +309,11 @@ fn show_status(app: &AppHandle, monitor: Rect) {
         .build();
     match window {
         Ok(window) => {
+            displays::prepare(&window, displays::Floating::Pill);
             // Click-through, so the wheel and the mouse go to the page underneath.
             let _ = window.set_ignore_cursor_events(true);
-            let _ = window.set_position(position);
-            let _ = window.set_size(size);
-            let _ = window.set_position(position);
-            let _ = window.show();
+            displays::place(&window, position, size);
+            displays::show(&window);
         }
         Err(err) => eprintln!("Couldn't show the scrolling capture status: {err}"),
     }
@@ -356,10 +331,12 @@ fn close_status(app: &AppHandle) {
 /// cursor is parked there and put back afterwards. Where the cursor can't be moved (some remote
 /// sessions) or the app ignores it, wheel messages are posted to the window instead.
 struct Wheel {
-    point: Point,
+    /// In system units, like every cursor position here.
+    point: (f64, f64),
+    target: Option<Target>,
     method: Method,
     /// Where the cursor was before it was parked over the area.
-    home: Option<Point>,
+    home: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -369,15 +346,17 @@ enum Method {
 }
 
 /// How far the cursor may drift before it counts as the user moving the mouse.
-const MOUSE_SLACK: i32 = 6;
+const MOUSE_SLACK: f64 = 6.0;
 
 impl Wheel {
-    fn new(point: Point, target: Option<isize>) -> Self {
+    fn new(point: (f64, f64), target: Option<Target>) -> Self {
         let home = platform::cursor();
         platform::bring_to_front(target, point);
-        let parked = platform::set_cursor(point) && platform::cursor() == Some(point);
+        let parked = platform::set_cursor(point)
+            && platform::cursor().is_some_and(|c| !further_than(c, point, 1.0));
         Self {
             point,
+            target,
             method: if parked {
                 Method::Input
             } else {
@@ -395,16 +374,14 @@ impl Wheel {
     fn scroll(&self, notches: i32) {
         match self.method {
             Method::Input => platform::send_wheel(notches),
-            Method::Message => platform::post_wheel(self.point, notches),
+            Method::Message => platform::post_wheel(self.target, self.point, notches),
         }
     }
 
     /// The user moved the mouse away from the parked cursor.
     fn user_moved(&self) -> bool {
         self.method == Method::Input
-            && platform::cursor().is_some_and(|c| {
-                (c.x - self.point.x).abs() > MOUSE_SLACK || (c.y - self.point.y).abs() > MOUSE_SLACK
-            })
+            && platform::cursor().is_some_and(|c| further_than(c, self.point, MOUSE_SLACK))
     }
 
     /// Switches from injected input to posted messages. Returns false if there is nothing left
@@ -427,6 +404,10 @@ impl Wheel {
     }
 }
 
+fn further_than(a: (f64, f64), b: (f64, f64), distance: f64) -> bool {
+    (a.0 - b.0).abs() > distance || (a.1 - b.1).abs() > distance
+}
+
 impl Drop for Wheel {
     fn drop(&mut self) {
         // Leave the cursor where the user had it, unless they have moved it since.
@@ -438,7 +419,6 @@ impl Drop for Wheel {
 
 #[cfg(windows)]
 mod platform {
-    use super::Point;
     use std::ffi::c_void;
     use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -451,24 +431,32 @@ mod platform {
 
     const WHEEL_DELTA: i32 = 120;
 
-    pub fn cursor() -> Option<Point> {
+    fn pixel((x, y): (f64, f64)) -> POINT {
+        POINT {
+            x: x as i32,
+            y: y as i32,
+        }
+    }
+
+    pub fn cursor() -> Option<(f64, f64)> {
         let mut p = POINT::default();
         unsafe { GetCursorPos(&mut p) }
             .ok()
-            .map(|_| Point { x: p.x, y: p.y })
+            .map(|_| (p.x.into(), p.y.into()))
     }
 
-    pub fn set_cursor(p: Point) -> bool {
+    pub fn set_cursor(p: (f64, f64)) -> bool {
+        let p = pixel(p);
         unsafe { SetCursorPos(p.x, p.y) }.is_ok()
     }
 
     /// Brings `target` (or else the window under `p`) to the front, so nothing covers the area
     /// and the app treats the wheel as meant for it. Best effort.
-    pub fn bring_to_front(target: Option<isize>, p: Point) {
+    pub fn bring_to_front(target: Option<isize>, p: (f64, f64)) {
         unsafe {
             let hwnd = match target {
                 Some(handle) => HWND(handle as *mut c_void),
-                None => GetAncestor(WindowFromPoint(POINT { x: p.x, y: p.y }), GA_ROOT),
+                None => GetAncestor(WindowFromPoint(pixel(p)), GA_ROOT),
             };
             if !hwnd.is_invalid() && IsWindow(Some(hwnd)).as_bool() {
                 let _ = SetForegroundWindow(hwnd);
@@ -497,14 +485,15 @@ mod platform {
         unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
     }
 
-    pub fn post_wheel(p: Point, notches: i32) {
+    pub fn post_wheel(_: Option<isize>, p: (f64, f64), notches: i32) {
+        let p = pixel(p);
         let delta = if notches > 0 {
             -WHEEL_DELTA
         } else {
             WHEEL_DELTA
         };
         unsafe {
-            let hwnd = WindowFromPoint(POINT { x: p.x, y: p.y });
+            let hwnd = WindowFromPoint(p);
             if hwnd.is_invalid() {
                 return;
             }
@@ -519,17 +508,34 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 mod platform {
-    use super::Point;
+    use super::Target;
+    use crate::mac::input;
+    pub use crate::mac::input::{cursor, send_wheel, set_cursor};
 
-    pub fn cursor() -> Option<Point> {
+    pub fn bring_to_front(target: Option<Target>, _: (f64, f64)) {
+        if let Some(target) = target {
+            input::raise(target.pid, target.window);
+        }
+    }
+
+    pub fn post_wheel(target: Option<Target>, p: (f64, f64), notches: i32) {
+        if let Some(target) = target {
+            input::send_wheel_to(target.pid, p, notches);
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+mod platform {
+    pub fn cursor() -> Option<(f64, f64)> {
         None
     }
-    pub fn set_cursor(_: Point) -> bool {
+    pub fn set_cursor(_: (f64, f64)) -> bool {
         false
     }
-    pub fn bring_to_front(_: Option<isize>, _: Point) {}
+    pub fn bring_to_front(_: Option<isize>, _: (f64, f64)) {}
     pub fn send_wheel(_: i32) {}
-    pub fn post_wheel(_: Point, _: i32) {}
+    pub fn post_wheel(_: Option<isize>, _: (f64, f64), _: i32) {}
 }

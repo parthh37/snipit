@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { isMac } from "../lib/platform";
 import { acceleratorFromEvent, needsModifier } from "./shortcutFormat";
 
 /**
@@ -29,7 +30,8 @@ export function useShortcutRecorder(
         e.key === "Escape" &&
         !e.ctrlKey &&
         !e.altKey &&
-        !e.shiftKey
+        !e.shiftKey &&
+        !e.metaKey
       ) {
         setRecording(false);
         return;
@@ -40,7 +42,9 @@ export function useShortcutRecorder(
       if (!accel) return;
       if (needsModifier(accel)) {
         callbacks.current.onProblem(
-          "Add Ctrl, Alt, Shift or Win so normal typing isn't captured.",
+          isMac
+            ? "Add ⌘, ⌥, ⌃ or ⇧ so normal typing isn't captured."
+            : "Add Ctrl, Alt, Shift or Win so normal typing isn't captured.",
         );
         return;
       }

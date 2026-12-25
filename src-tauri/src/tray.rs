@@ -35,6 +35,13 @@ const MENU_PRESET_PREFIX: &str = "preset:";
 const MENU_RECENT_PREFIX: &str = "recent:";
 const RECENT_COUNT: usize = 6;
 
+/// Where the icon is, in words.
+const TRAY: &str = if cfg!(target_os = "macos") {
+    "menu bar"
+} else {
+    "system tray"
+};
+
 const SCROLLING_LABEL: &str = "Scrolling capture (long page)";
 
 /// Asks the main window to switch view; payload is the view name (see `MainWindow.tsx`).
@@ -62,6 +69,7 @@ pub struct Tray {
 }
 
 /// Creates the system tray icon. Left click opens the main window; right click shows the menu.
+/// In the macOS menu bar any click shows the menu, as is usual there.
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
     let item = |id: &str, text: &str| MenuItem::with_id(app, id, text, true, None::<&str>);
     let check =
@@ -120,20 +128,26 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
     )?;
 
     // A small source image keeps the icon crisp at the tray's 16–32 px.
+    #[cfg(not(target_os = "macos"))]
     let running_icon = tauri::include_image!("icons/32x32.png");
+    // Only its transparency counts; macOS colours it to suit the menu bar.
+    #[cfg(target_os = "macos")]
+    let running_icon = tauri::include_image!("icons/menu-bar.png");
     let paused_icon = dimmed(&running_icon);
     let icon = TrayIconBuilder::with_id("main")
         .icon(running_icon.clone())
+        .icon_as_template(cfg!(target_os = "macos"))
         .tooltip("Snipit")
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
+            if !cfg!(target_os = "macos")
+                && let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = event
             {
                 show_main_window(tray.app_handle());
             }
@@ -243,29 +257,39 @@ pub fn refresh(app: &AppHandle) {
             .get(&action)
             .map(|a| display_accelerator(a))
     };
-    let with_key = |text: &str, action| match key(action) {
-        Some(key) if !paused && !errors.contains_key(&action) => format!("{text}\t{key}"),
-        _ => text.to_owned(),
-    };
-    let _ = tray.capture_region.set_text(with_key(
-        "Capture region or window",
-        ShortcutAction::CaptureRegion,
-    ));
-    let _ = tray.capture_fullscreen.set_text(with_key(
-        "Capture full screen",
-        ShortcutAction::CaptureFullscreen,
-    ));
-    let _ = tray
-        .capture_scrolling
-        .set_text(with_key(SCROLLING_LABEL, ShortcutAction::CaptureScrolling));
-    let _ = tray.annotate_clipboard.set_text(with_key(
-        "Annotate clipboard image",
-        ShortcutAction::AnnotateClipboard,
-    ));
-    let _ = tray.repeat.set_text(with_key(
-        "Repeat last capture",
-        ShortcutAction::RepeatLastCapture,
-    ));
+    for (item, text, action) in [
+        (
+            &tray.capture_region,
+            "Capture region or window",
+            ShortcutAction::CaptureRegion,
+        ),
+        (
+            &tray.capture_fullscreen,
+            "Capture full screen",
+            ShortcutAction::CaptureFullscreen,
+        ),
+        (
+            &tray.capture_scrolling,
+            SCROLLING_LABEL,
+            ShortcutAction::CaptureScrolling,
+        ),
+        (
+            &tray.annotate_clipboard,
+            "Annotate clipboard image",
+            ShortcutAction::AnnotateClipboard,
+        ),
+        (
+            &tray.repeat,
+            "Repeat last capture",
+            ShortcutAction::RepeatLastCapture,
+        ),
+    ] {
+        let accelerator = settings
+            .shortcuts
+            .get(&action)
+            .filter(|_| !paused && !errors.contains_key(&action));
+        show_shortcut(item, text, accelerator.map(String::as_str));
+    }
     let _ = tray.repeat.set_enabled(settings.last_capture.is_some());
 
     let state = if paused {
@@ -309,6 +333,21 @@ pub fn refresh(app: &AppHandle) {
     let _ = tray.icon.set_icon(Some(icon.clone()));
 }
 
+/// Puts the shortcut next to a menu item: as text, which Windows aligns to the right after a
+/// tab, or on macOS as the menu's own key symbols.
+fn show_shortcut(item: &MenuItem<Wry>, text: &str, accelerator: Option<&str>) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = item.set_text(text);
+        let _ = item.set_accelerator(accelerator);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = item.set_text(match accelerator {
+        Some(accelerator) => format!("{text}\t{}", display_accelerator(accelerator)),
+        None => text.to_owned(),
+    });
+}
+
 fn tooltip(paused: bool, region_key: Option<&str>, region_failed: bool) -> String {
     match (paused, region_key) {
         (true, _) => "Snipit — shortcuts paused".into(),
@@ -345,7 +384,7 @@ pub fn refresh_recent(app: &AppHandle) {
                 )?)?;
             }
             for snip in &recent {
-                let label = recent_label(&snip.name, snip.modified, Local::now());
+                let label = recent_label(&snip.name, snip.modified, snip.editable, Local::now());
                 let id = format!("{MENU_RECENT_PREFIX}{}", snip.path.display());
                 tray.recent
                     .append(&MenuItem::with_id(&app, id, label, true, None::<&str>)?)?;
@@ -374,15 +413,14 @@ pub fn refresh_presets(app: &AppHandle) {
         }
         for preset in &settings.presets {
             let name = preset.name.replace('&', "&&");
-            let text = match &preset.shortcut {
-                Some(key) if !shortcuts::is_paused(app) => {
-                    format!("{name}\t{}", display_accelerator(key))
-                }
-                _ => name,
-            };
             let id = format!("{MENU_PRESET_PREFIX}{}", preset.id);
-            tray.presets
-                .append(&MenuItem::with_id(app, id, text, true, None::<&str>)?)?;
+            let item = MenuItem::with_id(app, id, &name, true, None::<&str>)?;
+            let accelerator = preset
+                .shortcut
+                .as_deref()
+                .filter(|_| !shortcuts::is_paused(app));
+            show_shortcut(&item, &name, accelerator);
+            tray.presets.append(&item)?;
         }
         Ok(())
     })();
@@ -412,8 +450,8 @@ pub fn notify_saved(app: &AppHandle, path: &std::path::Path) {
     }
 }
 
-/// `Today 15:04`, `Yesterday 09:30` or `3 Nov 18:12`, plus "(edited)" for edited copies.
-fn recent_label(stem: &str, modified_ms: u64, now: DateTime<Local>) -> String {
+/// `Today 15:04`, `Yesterday 09:30` or `3 Nov 18:12`, plus "(edited)" for edited ones.
+fn recent_label(stem: &str, modified_ms: u64, edited: bool, now: DateTime<Local>) -> String {
     let when = Local
         .timestamp_millis_opt(modified_ms as i64)
         .single()
@@ -427,36 +465,66 @@ fn recent_label(stem: &str, modified_ms: u64, now: DateTime<Local>) -> String {
             format!("{day} {}", time.format("%H:%M"))
         })
         .unwrap_or_else(|| stem.replace('&', "&&"));
-    if gallery::is_edited(stem) {
+    if edited {
         format!("{when} (edited)")
     } else {
         when
     }
 }
 
-/// `Ctrl+Shift+KeyS` → `Ctrl+Shift+S`, matching `acceleratorParts` in `shortcutFormat.ts`.
+/// `Ctrl+Shift+KeyS` → `Ctrl+Shift+S`, or `⌃⇧S` on a Mac, matching `acceleratorText` in
+/// `shortcutFormat.ts`.
 fn display_accelerator(accelerator: &str) -> String {
-    accelerator
-        .split('+')
-        .map(|part| {
-            if let Some(rest) = part.strip_prefix("Key").filter(|r| r.len() == 1) {
-                rest.to_owned()
-            } else if let Some(rest) = part.strip_prefix("Digit").filter(|r| r.len() == 1) {
-                rest.to_owned()
-            } else if let Some(rest) = part.strip_prefix("Numpad") {
-                format!("Num {rest}")
-            } else if let Some(rest) = part.strip_prefix("Arrow") {
-                rest.to_owned()
-            } else {
-                match part {
-                    "PrintScreen" => "PrtSc".to_owned(),
-                    "Super" => "Win".to_owned(),
-                    other => other.to_owned(),
-                }
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("+")
+    let parts: Vec<&str> = accelerator.split('+').collect();
+    if cfg!(target_os = "macos") {
+        mac_accelerator(&parts)
+    } else {
+        parts
+            .into_iter()
+            .map(|part| match part {
+                "PrintScreen" => "PrtSc".to_owned(),
+                "Super" => "Win".to_owned(),
+                other => key_name(other),
+            })
+            .collect::<Vec<_>>()
+            .join("+")
+    }
+}
+
+/// Modifier symbols in the order macOS always lists them, then the key.
+fn mac_accelerator(parts: &[&str]) -> String {
+    const MODIFIERS: [(&str, &str); 4] =
+        [("Ctrl", "⌃"), ("Alt", "⌥"), ("Shift", "⇧"), ("Super", "⌘")];
+    let is_modifier = |part: &str| MODIFIERS.iter().any(|(name, _)| *name == part);
+    let symbols = MODIFIERS
+        .iter()
+        .filter(|(name, _)| parts.contains(name))
+        .map(|(_, symbol)| (*symbol).to_owned());
+    let keys = parts
+        .iter()
+        .filter(|part| !is_modifier(part))
+        .map(|part| match *part {
+            "ArrowUp" => "↑".to_owned(),
+            "ArrowDown" => "↓".to_owned(),
+            "ArrowLeft" => "←".to_owned(),
+            "ArrowRight" => "→".to_owned(),
+            other => key_name(other),
+        });
+    symbols.chain(keys).collect()
+}
+
+fn key_name(part: &str) -> String {
+    if let Some(rest) = part.strip_prefix("Key").filter(|r| r.len() == 1) {
+        rest.to_owned()
+    } else if let Some(rest) = part.strip_prefix("Digit").filter(|r| r.len() == 1) {
+        rest.to_owned()
+    } else if let Some(rest) = part.strip_prefix("Numpad") {
+        format!("Num {rest}")
+    } else if let Some(rest) = part.strip_prefix("Arrow") {
+        rest.to_owned()
+    } else {
+        part.to_owned()
+    }
 }
 
 /// Greyed-out, half-transparent copy of the icon, shown while shortcuts are paused.
@@ -486,14 +554,16 @@ pub fn hint_still_running(app: &AppHandle) {
         .shortcuts
         .get(&ShortcutAction::CaptureRegion)
         .map(|a| display_accelerator(a));
+    let click = if cfg!(target_os = "macos") {
+        "click its icon"
+    } else {
+        "right-click the tray icon"
+    };
     let body = match key {
         Some(key) => format!(
-            "Snipit is still running in the system tray. Press {key} to capture, or right-click \
-             the tray icon for more."
+            "Snipit is still running in the {TRAY}. Press {key} to capture, or {click} for more."
         ),
-        None => "Snipit is still running in the system tray. Right-click the tray icon to \
-                 capture or quit."
-            .into(),
+        None => format!("Snipit is still running in the {TRAY}; {click} to capture or quit."),
     };
     if let Err(err) = app
         .notification()
@@ -524,6 +594,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn formats_accelerators_with_mac_symbols() {
+        let mac = |accel: &str| mac_accelerator(&accel.split('+').collect::<Vec<_>>());
+        assert_eq!(mac("Alt+Shift+Super+Digit4"), "⌥⇧⌘4");
+        assert_eq!(mac("Ctrl+Shift+KeyS"), "⌃⇧S");
+        assert_eq!(mac("Super+ArrowUp"), "⌘↑");
+        assert_eq!(mac("F9"), "F9");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
     fn formats_accelerators_for_the_menu() {
         assert_eq!(display_accelerator("PrintScreen"), "PrtSc");
         assert_eq!(display_accelerator("Shift+PrintScreen"), "Shift+PrtSc");
@@ -544,13 +624,16 @@ mod tests {
                 .unwrap()
                 .timestamp_millis() as u64
         };
-        assert_eq!(recent_label("Snipit_a", ms(10, 15, 4), now), "Today 15:04");
         assert_eq!(
-            recent_label("Snipit_a", ms(9, 9, 30), now),
+            recent_label("Snipit_a", ms(10, 15, 4), false, now),
+            "Today 15:04"
+        );
+        assert_eq!(
+            recent_label("Snipit_a", ms(9, 9, 30), false, now),
             "Yesterday 09:30"
         );
         assert_eq!(
-            recent_label("Snipit_a_edited", ms(3, 18, 12), now),
+            recent_label("Snipit_a", ms(3, 18, 12), true, now),
             "3 Nov 18:12 (edited)"
         );
     }

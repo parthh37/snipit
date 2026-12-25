@@ -1,8 +1,12 @@
 mod capture;
 mod clipboard;
+mod displays;
 mod folder_picker;
 mod gallery;
 mod library;
+#[cfg(target_os = "macos")]
+mod mac;
+mod permissions;
 mod presets;
 mod settings;
 mod shortcuts;
@@ -77,6 +81,13 @@ pub fn run() {
             gallery::allow_assets(handle);
             shortcuts::register_all(handle);
             shortcuts::init_autostart(handle);
+            #[cfg(target_os = "macos")]
+            mac::windows::control_pointer_in_background();
+            #[cfg(target_os = "macos")]
+            if let Some(main) = app.get_webview_window("main") {
+                mac::dialogs::enable_js_dialogs(&main);
+                mac::windows::build_panels(objc2::MainThreadMarker::new().unwrap());
+            }
             // After the two above, so the menu starts out with their state.
             tray::init(handle)?;
             widget::init(handle);
@@ -99,6 +110,7 @@ pub fn run() {
             capture::overlay_frame,
             capture::finish_capture,
             capture::cancel_capture,
+            capture::overlays::show_overlay,
             clipboard::copy_png,
             clipboard::paste_image,
             gallery::list_snips,
@@ -113,6 +125,9 @@ pub fn run() {
             gallery::reset_output_folder,
             gallery::set_filename_template,
             gallery::preview_filename,
+            permissions::get_permissions,
+            permissions::open_permission_settings,
+            permissions::restart_app,
             presets::save_preset,
             presets::delete_preset,
             settings::set_after_capture,
@@ -148,8 +163,15 @@ pub fn run() {
                 tray::hint_still_running(window.app_handle());
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Snipit");
+        .build(tauri::generate_context!())
+        .expect("error while starting Snipit")
+        .run(|_app, _event| {
+            // The Dock icon was clicked, or Snipit was opened again from Finder.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                tray::show_main_window(_app);
+            }
+        });
 }
 
 #[cfg(test)]

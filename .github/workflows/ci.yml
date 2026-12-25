@@ -47,6 +47,24 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
+  rust-macos:
+    name: Rust on macOS (clippy, test)
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: mkdir ../dist
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
   bundle:
     name: Windows installer
     needs: [frontend, rust]
@@ -70,3 +88,36 @@ jobs:
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi
           if-no-files-found: error
+
+  bundle-macos:
+    name: macOS app and smoke test
+    needs: [frontend, rust-macos]
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: npm run tauri build -- --target universal-apple-darwin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snipit-macos
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+      # Installs the app and takes real captures with it, on this machine only.
+      - name: Smoke test
+        timeout-minutes: 15
+        run: scripts/macos-smoke/run.sh src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-smoke-screenshots
+          path: smoke

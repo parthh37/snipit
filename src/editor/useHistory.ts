@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 interface State<T> {
   past: T[];
@@ -7,6 +7,8 @@ interface State<T> {
 }
 
 const LIMIT = 200;
+/** Changes of the same kind closer together than this (ms) are one undo step. */
+const MERGE_WITHIN = 900;
 
 /** Undo/redo over immutable snapshots. */
 export function useHistory<T>(initial: T) {
@@ -16,10 +18,30 @@ export function useHistory<T>(initial: T) {
     future: [],
   });
 
+  /** The last merged change, so the next one of its kind can join it. */
+  const merging = useRef<{ key: string; at: number } | null>(null);
+
   /** Records an undo step. `base` is what undo returns to (defaults to the present). */
   const commit = useCallback((next: T, base?: T) => {
+    merging.current = null;
     setState((s) => ({
       past: [...s.past, base ?? s.present].slice(-LIMIT),
+      present: next,
+      future: [],
+    }));
+  }, []);
+
+  /**
+   * Like `commit`, but a run of changes with the same `key` (dragging a slider, holding an
+   * arrow key) makes a single undo step.
+   */
+  const commitMerged = useCallback((next: T, key: string) => {
+    const now = performance.now();
+    const last = merging.current;
+    const joins = last?.key === key && now - last.at < MERGE_WITHIN;
+    merging.current = { key, at: now };
+    setState((s) => ({
+      past: joins ? s.past : [...s.past, s.present].slice(-LIMIT),
       present: next,
       future: [],
     }));
@@ -30,6 +52,7 @@ export function useHistory<T>(initial: T) {
    * this, so changes made while they ran aren't overwritten.
    */
   const commitWith = useCallback((fn: (present: T) => T) => {
+    merging.current = null;
     setState((s) => ({
       past: [...s.past, s.present].slice(-LIMIT),
       present: fn(s.present),
@@ -43,6 +66,7 @@ export function useHistory<T>(initial: T) {
   }, []);
 
   const undo = useCallback(() => {
+    merging.current = null;
     setState((s) =>
       s.past.length
         ? {
@@ -55,6 +79,7 @@ export function useHistory<T>(initial: T) {
   }, []);
 
   const redo = useCallback(() => {
+    merging.current = null;
     setState((s) =>
       s.future.length
         ? {
@@ -67,6 +92,7 @@ export function useHistory<T>(initial: T) {
   }, []);
 
   const reset = useCallback((next: T) => {
+    merging.current = null;
     setState({ past: [], present: next, future: [] });
   }, []);
 
@@ -75,6 +101,7 @@ export function useHistory<T>(initial: T) {
     canUndo: state.past.length > 0,
     canRedo: state.future.length > 0,
     commit,
+    commitMerged,
     commitWith,
     replace,
     undo,

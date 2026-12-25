@@ -6,12 +6,12 @@
     <title>Snipit — Capture. Annotate. Share.</title>
     <meta
       name="description"
-      content="Snipit is a free, open-source screen capture and annotation tool for Windows. Press PrtSc, grab a region or window, mark it up and paste it anywhere."
+      content="Snipit is a free, open-source screen capture and annotation tool for Windows and macOS. Grab a region or window, mark it up and paste it anywhere."
     />
     <meta property="og:title" content="Snipit — Capture. Annotate. Share." />
     <meta
       property="og:description"
-      content="Free, open-source screen capture and annotation for Windows."
+      content="Free, open-source screen capture and annotation for Windows and macOS."
     />
     <meta property="og:type" content="website" />
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
@@ -1364,27 +1364,29 @@
       <div class="hero">
         <div class="wrap">
           <span class="pill"
-            ><b>v0.1</b> Free &amp; open source · Windows 10 / 11</span
+            ><b>New</b> Now on macOS too · Free &amp; open source</span
           >
           <h1>Capture. Annotate. <span class="grad">Share.</span></h1>
           <p class="lede">
-            Press <kbd>PrtSc</kbd>, drag over anything on screen, mark it up
-            with arrows, boxes, steps and blur — then paste it straight into
-            chat, docs or a bug report.
+            Press <kbd data-mac="⌥⇧⌘4">PrtSc</kbd>, drag over anything on
+            screen, mark it up with arrows, boxes, steps and blur — then paste
+            it straight into chat, docs or a bug report.
           </p>
           <div class="cta">
             <a
               class="btn btn-primary"
               href="https://github.com/parthh37/snipit/releases"
             >
-              <svg><use href="#i-windows" /></svg>Download for Windows
+              <svg><use href="#i-download" /></svg
+              ><span data-mac="Download for Mac">Download for Windows</span>
             </a>
             <a class="btn btn-ghost" href="https://github.com/parthh37/snipit">
               <svg><use href="#i-github" /></svg>Star on GitHub
             </a>
           </div>
           <p class="fineprint">
-            No account. No admin rights. Updates itself. MIT licensed.
+            Windows 10 / 11 and macOS 13.3 or later. No account. No admin
+            rights. Updates itself. MIT licensed.
           </p>
 
           <!-- app mockup -->
@@ -2056,8 +2058,8 @@
               </div>
               <h3>Non-destructive editing</h3>
               <p>
-                Crop is undoable, and your original capture is never
-                overwritten. Export is pixel-exact at the original size.
+                Crop is undoable, and your original capture is always kept
+                inside the edit. Export is pixel-exact at the original size.
               </p>
             </div>
             <div class="feature">
@@ -2166,8 +2168,8 @@
             <div class="eyebrow">Keyboard first</div>
             <h2>Stays out of your way until you need it</h2>
             <p class="section-lede">
-              Snipit starts with Windows and lives in the tray. Every shortcut
-              can be rebound in Settings.
+              Snipit starts with your computer and lives in the tray or menu
+              bar. Every shortcut can be rebound in Settings.
             </p>
             <ul class="checklist">
               <li>
@@ -2190,11 +2192,13 @@
             <tbody>
               <tr>
                 <td>Region or window</td>
-                <td><kbd>PrtSc</kbd></td>
+                <td data-mac-keys="⌥ ⇧ ⌘ 4"><kbd>PrtSc</kbd></td>
               </tr>
               <tr>
                 <td>Full screen (current monitor)</td>
-                <td><kbd>Shift</kbd> + <kbd>PrtSc</kbd></td>
+                <td data-mac-keys="⌥ ⇧ ⌘ 3">
+                  <kbd>Shift</kbd> + <kbd>PrtSc</kbd>
+                </td>
               </tr>
               <tr>
                 <td>Full screen from the overlay</td>
@@ -2206,23 +2210,27 @@
               </tr>
               <tr>
                 <td>Annotate the clipboard image</td>
-                <td><kbd>Ctrl</kbd> + <kbd>V</kbd></td>
+                <td data-mac-keys="⌘ V"><kbd>Ctrl</kbd> + <kbd>V</kbd></td>
               </tr>
               <tr>
                 <td>Copy result</td>
-                <td><kbd>Ctrl</kbd> + <kbd>C</kbd></td>
+                <td data-mac-keys="⌘ C"><kbd>Ctrl</kbd> + <kbd>C</kbd></td>
               </tr>
               <tr>
                 <td>Save to gallery</td>
-                <td><kbd>Ctrl</kbd> + <kbd>S</kbd></td>
+                <td data-mac-keys="⌘ S"><kbd>Ctrl</kbd> + <kbd>S</kbd></td>
               </tr>
               <tr>
                 <td>Undo / redo</td>
-                <td><kbd>Ctrl</kbd> + <kbd>Z</kbd> / <kbd>Y</kbd></td>
+                <td data-mac-keys="⌘ Z / ⇧ ⌘ Z">
+                  <kbd>Ctrl</kbd> + <kbd>Z</kbd> / <kbd>Y</kbd>
+                </td>
               </tr>
               <tr>
                 <td>Fit / actual size</td>
-                <td><kbd>Ctrl</kbd> + <kbd>0</kbd> / <kbd>1</kbd></td>
+                <td data-mac-keys="⌘ 0 / ⌘ 1">
+                  <kbd>Ctrl</kbd> + <kbd>0</kbd> / <kbd>1</kbd>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -2286,7 +2294,7 @@
               href="https://github.com/parthh37/snipit/blob/main/docs/ROADMAP.md"
               >full roadmap</a
             >
-            — macOS and Linux are on the list too.
+            — Linux is on the list too.
           </p>
         </div>
       </section>
@@ -2362,6 +2370,16 @@
               </p>
             </details>
             <details>
+              <summary>macOS says Snipit can’t be opened.</summary>
+              <p>
+                The Mac app isn’t notarized by Apple yet. Move Snipit to
+                Applications and open it once, then go to
+                <b>System Settings → Privacy &amp; Security</b> and click
+                <b>Open Anyway</b>. To take captures, also allow Snipit under
+                <b>Screen &amp; System Audio Recording</b> there.
+              </p>
+            </details>
+            <details>
               <summary>Pressing PrtSc doesn’t open Snipit.</summary>
               <p>
                 Windows or another tool has claimed the key. Turn off
@@ -2376,23 +2394,24 @@
             <details>
               <summary>Where are my captures saved?</summary>
               <p>
-                In <code>Pictures\Snipit</code> as PNG files. Editing never
-                overwrites the original capture.
+                In the <code>Snipit</code> folder inside Pictures, as PNG files.
+                When you edit one, a <code>.snip</code> file beside it keeps the
+                original.
               </p>
             </details>
             <details>
               <summary>Does it need admin rights?</summary>
               <p>
-                No. The setup installs for your user only and adds WebView2 if
-                it’s missing. An
+                No. On Windows the setup installs for your user only and adds
+                WebView2 if it’s missing. An
                 <code>.msi</code> is also provided for managed / IT deployments.
               </p>
             </details>
             <details>
-              <summary>What about macOS and Linux?</summary>
+              <summary>What about Linux?</summary>
               <p>
-                Windows comes first. Snipit is built on Tauri, so macOS and
-                Linux builds are planned.
+                Snipit runs on Windows and macOS. It is built on Tauri, so a
+                Linux build is possible later.
               </p>
             </details>
           </div>
@@ -2405,15 +2424,16 @@
           <div class="final">
             <h2>Your next screenshot, but clearer</h2>
             <p>
-              Download Snipit, press PrtSc, and see how fast explaining things
-              can be.
+              Download Snipit, take a capture, and see how fast explaining
+              things can be.
             </p>
             <div class="cta">
               <a
                 class="btn btn-light"
                 href="https://github.com/parthh37/snipit/releases"
               >
-                <svg><use href="#i-download" /></svg>Download for Windows
+                <svg><use href="#i-download" /></svg
+                ><span data-mac="Download for Mac">Download for Windows</span>
               </a>
               <a
                 class="btn btn-outline"
@@ -2443,6 +2463,20 @@
     </footer>
 
     <script>
+      // Visitors on a Mac see the Mac download and shortcuts.
+      if (/Macintosh/.test(navigator.userAgent)) {
+        for (const el of document.querySelectorAll("[data-mac]"))
+          el.textContent = el.dataset.mac;
+        for (const cell of document.querySelectorAll("[data-mac-keys]"))
+          cell.replaceChildren(
+            ...cell.dataset.macKeys.split(" ").flatMap((key) => {
+              if (key === "/") return [" / "];
+              const kbd = document.createElement("kbd");
+              kbd.textContent = key;
+              return [kbd, " "];
+            }),
+          );
+      }
       for (const btn of document.querySelectorAll("[data-copy]")) {
         btn.addEventListener("click", async () => {
           try {

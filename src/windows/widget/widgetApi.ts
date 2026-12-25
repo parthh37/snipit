@@ -5,6 +5,12 @@ export const WIDGET_COLLAPSED_EVENT = "widget:collapsed";
 /** The widget was docked to another screen edge; payload `WidgetEdge`. */
 export const WIDGET_EDGE_EVENT = "widget:edge";
 
+/**
+ * The pointer moved onto the widget's window or off it; payload `boolean`. Only sent on macOS,
+ * where a window that never takes focus doesn't hear about the mouse moving.
+ */
+export const WIDGET_HOVER_EVENT = "widget:hover";
+
 /** The screen edge the widget hangs from. */
 export type WidgetEdge = "top" | "left" | "right";
 

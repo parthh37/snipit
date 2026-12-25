@@ -1,14 +1,15 @@
 /** Turning editor canvases into files, shared by the editor and by presets that skip it. */
 import { api } from "../lib/api";
 import { applyEffects, type Effects } from "./effects";
-import { canvasPngBuffer, loadImage } from "./pixelOps";
+import { encodePng } from "./encodePng";
+import { loadImage } from "./pixelOps";
 import { encodeSnip } from "./snipFile";
 
 /** Longest side of the preview stored in a `.snip`. */
 const THUMBNAIL_SIZE = 400;
 
 export const canvasPng = (canvas: HTMLCanvasElement) =>
-  canvasPngBuffer(canvas).then((b) => new Uint8Array(b));
+  encodePng(canvas).then((b) => new Uint8Array(b));
 
 export function thumbnailOf(canvas: HTMLCanvasElement) {
   const scale = Math.min(
@@ -33,8 +34,8 @@ export const bufferOf = (bytes: Uint8Array): ArrayBuffer =>
     : (bytes.slice().buffer as ArrayBuffer);
 
 /**
- * Adds a preset's effects to a new capture without opening the editor: saves the result as an
- * edited copy (with a `.snip`, so the effects can still be changed) and copies it if asked.
+ * Adds a preset's effects to a new capture without opening the editor: saves the result
+ * over it (with a `.snip`, so the effects can still be changed) and copies it if asked.
  */
 export async function processCapture(
   path: string,
@@ -60,6 +61,5 @@ export async function processCapture(
     effects,
     thumbnail: await canvasPng(thumbnailOf(canvas)),
   });
-  // The bare capture was never shown, so the result replaces it rather than sitting beside it.
-  await api.saveSnip(png, path, project, true);
+  await api.saveSnip(png, path, project);
 }
