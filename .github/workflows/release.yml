@@ -215,21 +215,22 @@ jobs:
           ref: ${{ needs.prepare.outputs.tag }}
       - name: Download everything on the draft
         run: |
+          # Not "assets": the repository has a folder with that name.
           set -euo pipefail
-          mkdir assets
+          mkdir release-assets
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$ID/assets" \
             --jq '.[] | "\(.id) \(.name)"' |
             while read -r id name; do
               gh api -H "Accept: application/octet-stream" \
-                "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "assets/$name"
+                "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "release-assets/$name"
             done
-          ls -l assets
+          ls -l release-assets
       - name: Check that both platforms are complete
-        run: node scripts/check-release-assets.mjs assets "${{ needs.prepare.outputs.tag }}"
+        run: node scripts/check-release-assets.mjs release-assets "${{ needs.prepare.outputs.tag }}"
       - name: Upload checksums
         run: |
           set -euo pipefail
-          cd assets
+          cd release-assets
           rm -f SHA256SUMS.txt
           find . -type f ! -name latest.json ! -name '*.sig' -printf '%P\n' | sort |
             xargs -d '\n' sha256sum -- > ../SHA256SUMS.txt
